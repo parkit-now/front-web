@@ -1,4 +1,5 @@
 import { fmtMoney0 } from '../../../../shared/utils/fmt';
+import { paletteColor } from './chartPalette';
 import type { PieSlice } from './transform';
 
 interface DonutChartProps {
@@ -11,21 +12,24 @@ interface DonutChartProps {
 }
 
 /**
- * Opacidades sucesivas del color de marca, de mayor a menor.
+ * Un color por porción, de la paleta categórica compartida con el escritorio.
  *
- * Se usa una escala monocroma en vez de una paleta categórica nueva para no
- * salirse de los tokens de `SHARED_STYLE_GUIDE.md`. La porción "sin detalle"
- * va en gris neutro, que la separa visualmente de los métodos reales.
+ * Antes era una escala de opacidades del color de marca. Se cambió porque
+ * cada porción es una categoría distinta y no un valor de la misma serie:
+ * con una sola tonalidad había que ir a la leyenda para saber cuál era cuál.
+ * La paleta está documentada en `SHARED_STYLE_GUIDE.md` de los tres repos.
+ *
+ * La porción "sin detalle" sigue en gris neutro, aparte de la paleta: eso la
+ * separa de los medios de pago reales y es lo que explica la nota al pie del
+ * gráfico. `transform.ts` la deja siempre al final, así que tampoco consume
+ * un color de la paleta.
  */
-const SLICE_OPACITIES = [1, 0.78, 0.6, 0.46, 0.35, 0.27, 0.2];
-
-function sliceColor(slice: PieSlice): string {
-  return slice.isUnallocated ? 'var(--text-3)' : 'var(--brand)';
+function sliceColor(slice: PieSlice, index: number): string {
+  return slice.isUnallocated ? 'var(--text-3)' : paletteColor(index);
 }
 
-function sliceOpacity(slice: PieSlice, index: number): number {
-  if (slice.isUnallocated) return 0.45;
-  return SLICE_OPACITIES[index] ?? 0.15;
+function sliceOpacity(slice: PieSlice): number {
+  return slice.isUnallocated ? 0.45 : 1;
 }
 
 export function DonutChart({
@@ -93,8 +97,8 @@ export function DonutChart({
                 cy="21"
                 r="15.915"
                 fill="none"
-                stroke={sliceColor(slice)}
-                strokeOpacity={sliceOpacity(slice, index)}
+                stroke={sliceColor(slice, index)}
+                strokeOpacity={sliceOpacity(slice)}
                 strokeWidth="5"
                 pathLength={100}
                 strokeDasharray={`${length} ${100 - length}`}
@@ -155,8 +159,8 @@ export function DonutChart({
                 height: 10,
                 borderRadius: 3,
                 flexShrink: 0,
-                background: sliceColor(slice),
-                opacity: sliceOpacity(slice, index),
+                background: sliceColor(slice, index),
+                opacity: sliceOpacity(slice),
               }}
             />
             <span
