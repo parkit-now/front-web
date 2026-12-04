@@ -12,6 +12,16 @@ const MAX_BARS_WITH_VALUES = 14;
 /** A partir de acá las barras van pegadas: el separador ya no entra. */
 const MAX_BARS_WITHOUT_GAP = 60;
 
+/**
+ * Color de la barra bajo el cursor.
+ *
+ * Verde y no un azul más oscuro: la barra señalada tiene que distinguirse de
+ * las otras de un vistazo, y entre dos azules contiguos el salto no se ve.
+ * Es el mismo valor que usa el escritorio en `.report-chart-bucket.is-hovered
+ * .report-chart-bar`, así que las dos pantallas se comportan igual.
+ */
+const HOVER_COLOR = '#0b866f';
+
 interface BarChartProps {
   data: number[];
   labels?: string[];
@@ -165,7 +175,7 @@ export function BarChart({
                     style={{
                       width: '100%',
                       height: `${pct}%`,
-                      background: isHovered ? 'var(--brand-hover)' : color,
+                      background: isHovered ? HOVER_COLOR : color,
                       borderRadius: '2px 2px 0 0',
                       transition: 'height 400ms ease, background 120ms',
                     }}
