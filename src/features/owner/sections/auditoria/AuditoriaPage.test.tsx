@@ -161,10 +161,12 @@ describe('AuditoriaPage', () => {
     await mount(<AuditoriaPage />);
 
     expect(pageText()).toContain('Auditoría');
-    expect(pageText()).toContain('APEX · 4 eventos críticos o advertencias');
+    // El cobro sin factura no le hace perder plata al dueño: no aparece.
+    expect(pageText()).toContain('APEX · 3 eventos críticos o advertencias');
     expect(pageText()).toContain('Pérdida posible');
     expect(pageText()).toContain('XYZ999');
     expect(pageText()).toContain('DEF456');
+    expect(pageText()).not.toContain('JKL012');
     expect(services.listAuditEvents).toHaveBeenCalledWith(
       'tenant',
       expect.objectContaining({ limit: 5000 }),
@@ -176,12 +178,17 @@ describe('AuditoriaPage', () => {
       event({
         id: 'exacto',
         action: 'entry.deleted',
-        metadata: { plate: 'EXACTA', ticketNumber: 66 },
+        metadata: { plate: 'EXACTA', ticketNumber: 66, amountPaid: 1000 },
       }),
       event({
         id: 'parcial',
         action: 'entry.deleted',
-        metadata: { plate: 'AB166CD', ticketNumber: 166, reason: '66' },
+        metadata: {
+          plate: 'AB166CD',
+          ticketNumber: 166,
+          reason: '66',
+          amountPaid: 1000,
+        },
       }),
     ]);
     const { container } = await mount(<AuditoriaPage />);
@@ -204,9 +211,11 @@ describe('AuditoriaPage', () => {
       event({
         metadata: {
           reason: 'Error de tipeo',
-          changedFields: ['plate'],
+          changedFields: ['plate', 'amountPaid'],
+          before: { plate: 'XYZ998', amountPaid: 3000 },
           after: {
             plate: 'XYZ999',
+            amountPaid: 1000,
             vehicleBrand: 'Ford',
             vehicleModel: 'Ranger',
             color: 'COLORFILTRO',

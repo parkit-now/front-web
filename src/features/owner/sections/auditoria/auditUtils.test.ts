@@ -338,44 +338,153 @@ describe('audit utils', () => {
     ]);
   });
 
-  it('filters owner audit rows to actionable events and keeps unknown generic warnings', () => {
-    const rows = buildOwnerAuditRows([
-      event({ id: 'rate', action: 'rate.prices_propagated' }),
-      event({ id: 'lpr', action: 'lpr_event.dismissed' }),
-      event({ id: 'profile', action: 'entity.profile_updated' }),
-      event({ id: 'under', action: 'entry.undercharged' }),
-      event({ id: 'mp', action: 'mp_account.token_expired' }),
-      event({ id: 'unknown', action: 'unknown.vendor_warning' }),
-    ]);
-
-    expect(rows.map((row) => row.id)).toEqual(['under', 'mp', 'unknown']);
-    expect(isOwnerAuditVisible('rate.prices_propagated')).toBe(false);
-    expect(isOwnerAuditVisible('lpr_event.dismissed')).toBe(false);
-    expect(isOwnerAuditVisible('entity.profile_updated')).toBe(false);
-    expect(isOwnerAuditVisible('unknown.vendor_warning')).toBe(true);
-  });
-
-  it('hides owner correction rows that only changed notes or color', () => {
-    const rows = buildOwnerAuditRows([
+  describe('auditoría del dueño: sólo lo que puede hacerle perder plata', () => {
+    const correction = (
+      id: string,
+      before: Record<string, unknown>,
+      after: Record<string, unknown>,
+      overrides: Partial<AuditEvent> = {},
+    ) =>
       event({
-        id: 'notes',
+        id,
         action: 'entry.corrected',
-        metadata: { changedFields: ['notes'] },
-      }),
-      event({
-        id: 'color',
-        action: 'entry.corrected',
-        metadata: { changedFields: ['color'] },
-      }),
-      event({
-        id: 'mixed',
-        action: 'entry.corrected',
-        metadata: { changedFields: ['plate', 'color'] },
-      }),
-    ]);
+        severity: 'info',
+        metadata: { origin: 'history', before, after },
+        ...overrides,
+      });
 
-    expect(rows.map((row) => row.id)).toEqual(['mixed']);
-    expect(rows[0].changedFields).toEqual(['plate', 'color']);
+    const rate = {
+      rateSnapshotName: 'DÍA AUTO',
+      rateSnapshotHourPriceArs: 3000,
+      rateSnapshotFractionPriceArs: 300,
+      rateSnapshotStayPriceArs: 20000,
+    };
+    const closedEntry = (amount: number, method = 'Efectivo') => ({
+      ...rate,
+      plate: 'AB123CD',
+      enteredAt: '2026-09-08T10:00:00.000Z',
+      leftAt: '2026-09-08T12:00:00.000Z',
+      amountPaid: amount,
+      payments: [{ paymentMethodName: method, amount }],
+    });
+
+    it('configuración, reservas, certificados y LPR no son auditables', () => {
+      for (const action of [
+        'rate.prices_propagated',
+        'lpr_event.dismissed',
+        'entity.profile_updated',
+        'mp_account.token_expired',
+        'arca_account.certificate_expired',
+        'invoice.cert_expired',
+        'reservation.cancelled',
+        'entry.reservation_unlinked',
+        'unknown.vendor_warning',
+      ]) {
+        expect(isOwnerAuditVisible(action)).toBe(false);
+        expect(buildOwnerAuditRows([event({ action })])).toEqual([]);
+      }
+    });
+
+    it('un cambio sólo de medio de pago no aparece', () => {
+      const rows = buildOwnerAuditRows([
+        correction(
+          'medio',
+          closedEntry(6000),
+          closedEntry(6000, 'Transferencia'),
+        ),
+      ]);
+      expect(rows).toEqual([]);
+    });
+
+    it('cambios de patente, notas o color tampoco', () => {
+      const rows = buildOwnerAuditRows([
+        correction(
+          'patente',
+          { ...closedEntry(6000), notes: 'a', color: 'Rojo' },
+          { ...closedEntry(6000), plate: 'AB123CE', notes: 'b', color: 'Azul' },
+        ),
+      ]);
+      expect(rows).toEqual([]);
+    });
+
+    it('un monto rebajado aparece como advertencia con su pérdida', () => {
+      const [row] = buildOwnerAuditRows([
+        correction('rebaja', closedEntry(6000), closedEntry(2000)),
+      ]);
+      expect(row.id).toBe('rebaja');
+      expect(row.loss).toEqual({
+        kind: 'chargeReduction',
+        amount: 4000,
+        projected: false,
+      });
+      // Los eventos viejos se grabaron como "info" si el campo no era
+      // sensible: una pérdida es, como mínimo, advertencia.
+      expect(row.severity).toBe('warn');
+      expect(row.moneyImpact).toBe('Pérdida $4.000');
+      expect(row.summary).toBe('Corrección de AB123CD: Monto: $6.000 → $2.000');
+    });
+
+    it('el ingreso movido más tarde con el auto adentro muestra la pérdida proyectada', () => {
+      const openEntry = (enteredAt: string) => ({
+        ...rate,
+        plate: 'AB123CD',
+        enteredAt,
+        leftAt: null,
+        amountPaid: null,
+        payments: [],
+      });
+      const [row] = buildOwnerAuditRows([
+        correction(
+          'ingreso',
+          openEntry('2026-09-08T11:00:00.000Z'),
+          openEntry('2026-09-08T13:37:00.000Z'),
+          { createdAt: '2026-09-08T15:00:00.000Z' },
+        ),
+      ]);
+      expect(row.loss?.kind).toBe('scheduleOrRate');
+      expect(row.loss?.projected).toBe(true);
+      expect(row.moneyImpact).toBe('Pérdida $7.500 (proyectada)');
+      expect(row.summary).toBe(
+        'Corrección de AB123CD: Ingreso 2 h 37 min más tarde',
+      );
+    });
+
+    it('el cobro bajo que se vuelve a emitir al corregir no se cuenta dos veces', () => {
+      const rows = buildOwnerAuditRows([
+        event({
+          id: 'salida',
+          action: 'entry.undercharged',
+          metadata: { origin: 'operational_exit', delta: 15000 },
+        }),
+        event({
+          id: 'repetido',
+          action: 'entry.undercharged',
+          metadata: { origin: 'history', delta: 15000 },
+        }),
+      ]);
+      expect(rows.map((row) => row.id)).toEqual(['salida']);
+    });
+
+    it('una estadía borrada cuenta sólo si tenía plata cobrada', () => {
+      const rows = buildOwnerAuditRows([
+        event({
+          id: 'con-cobro',
+          action: 'entry.deleted',
+          metadata: { amountPaid: 6000 },
+        }),
+        event({
+          id: 'sin-cobro',
+          action: 'entry.deleted',
+          metadata: { amountPaid: 0 },
+        }),
+      ]);
+      expect(rows.map((row) => row.id)).toEqual(['con-cobro']);
+      expect(rows[0].loss).toEqual({
+        kind: 'deletedWithCharge',
+        amount: 6000,
+        projected: false,
+      });
+    });
   });
 
   it('normalizes actionable integration labels and summaries', () => {
@@ -465,15 +574,18 @@ describe('audit utils', () => {
       ['reservation.refund_confirmed', 'Reembolso confirmado'],
       ['reservation.refund_failed', 'Reembolso fallido'],
       ['reservation.late_payment_refunded', 'Pago tardío reembolsado'],
-    ])('%s se llama "%s" y el dueño la ve', (action, label) => {
-      const row = buildAuditRow(reservation(action, { actorRole: 'owner' }));
+    ])(
+      '%s se llama "%s" y no entra en la auditoría de pérdidas',
+      (action, label) => {
+        const row = buildAuditRow(reservation(action, { actorRole: 'owner' }));
 
-      expect(row.actionLabel).toBe(label);
-      expect(isOwnerAuditVisible(action)).toBe(true);
-      expect(
-        buildOwnerAuditRows([reservation(action, { actorRole: 'owner' })]),
-      ).toHaveLength(1);
-    });
+        expect(row.actionLabel).toBe(label);
+        expect(isOwnerAuditVisible(action)).toBe(false);
+        expect(
+          buildOwnerAuditRows([reservation(action, { actorRole: 'owner' })]),
+        ).toHaveLength(0);
+      },
+    );
 
     it('entry.reservation_unlinked (6c): el dueño ve quién desvinculó y cuánto había pagado', () => {
       const row = buildAuditRow(
@@ -495,7 +607,8 @@ describe('audit utils', () => {
       expect(row.summary).toBe(
         'Operador desvinculó la reserva R-4F2K9A de AB123CD: se cobra la estadía completa (había pagado $4.500)',
       );
-      expect(isOwnerAuditVisible('entry.reservation_unlinked')).toBe(true);
+      // Se cobra la estadía completa: no es pérdida.
+      expect(isOwnerAuditVisible('entry.reservation_unlinked')).toBe(false);
     });
 
     it.each([
