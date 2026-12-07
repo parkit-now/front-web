@@ -1,5 +1,10 @@
 import { fmtDateTimeAr, fmtMoney0 } from '../../../../shared/utils/fmt';
 import type { AuditEvent, AuditSeverity } from '../../services/audit';
+import {
+  chargedTotal,
+  classifyCorrection,
+  type CorrectionRisk,
+} from './correctionRisk';
 
 export type AuditActionKind =
   | 'entry.corrected'
@@ -37,9 +42,34 @@ export type EntrySnapshot = {
   rateSnapshotHourPriceArs?: number | null;
   rateSnapshotStayPriceArs?: number | null;
   rateSnapshotFractionPriceArs?: number | null;
+  rateSnapshotMediaEstadiaPriceArs?: number | null;
+  prepaidAmountArs?: number | null;
   cashSessionId?: string | null;
   ticketNumber?: number | null;
   payments?: PaymentSnapshot[];
+};
+
+/**
+ * Qué tipo de pérdida puede causar un evento, y cuánta plata.
+ *
+ * - `undercharged`: se cobró menos del 95 % del sugerido al dar la salida.
+ * - `chargeReduction`: una corrección bajó lo cobrado.
+ * - `scheduleOrRate`: una corrección movió horarios o tarifa y bajó lo que se
+ *   debía cobrar (proyectado si la estadía seguía abierta).
+ * - `deletedWithCharge`: se borró una estadía que tenía plata cobrada.
+ */
+export type AuditLossKind =
+  | 'undercharged'
+  | 'chargeReduction'
+  | 'scheduleOrRate'
+  | 'deletedWithCharge';
+
+export type AuditLoss = {
+  kind: AuditLossKind;
+  /** Siempre positivo: lo que el dueño puede haber perdido. */
+  amount: number;
+  /** El monto es una estimación con el egreso en el momento de corregir. */
+  projected: boolean;
 };
 
 export type AuditRow = {
@@ -64,6 +94,8 @@ export type AuditRow = {
   isActiveEntry: boolean;
   leftAt: string | null | undefined;
   leftAtLocalDate: string;
+  /** La pérdida que puede causar; `null` si el evento no mueve plata. */
+  loss: AuditLoss | null;
   metadata: Record<string, unknown>;
   moneyImpact: string;
   origin: AuditOrigin;
@@ -112,7 +144,19 @@ const FIELD_LABELS: Record<string, string> = {
   rateSnapshotHourPriceArs: 'Tarifa',
   rateSnapshotStayPriceArs: 'Tarifa',
   rateSnapshotFractionPriceArs: 'Tarifa',
+  rateSnapshotMediaEstadiaPriceArs: 'Tarifa',
   payments: 'Pagos',
+  vehicleType: 'Tipo de vehículo',
+  vehicleTypeId: 'Tipo de vehículo',
+  vehicleCategory: 'Tipo de vehículo',
+  manuallyInvoiced: 'Factura manual',
+  manualInvoiceNumber: 'Factura manual',
+  manualInvoiceType: 'Factura manual',
+  manualInvoicePointOfSale: 'Factura manual',
+  manualInvoiceArcaAccountId: 'Factura manual',
+  manualInvoiceIssuerCuit: 'Factura manual',
+  manualInvoiceIssuerName: 'Factura manual',
+  prepaidAmountArs: 'Prepago de reserva',
 };
 
 const RATE_FIELDS = new Set([
@@ -121,6 +165,7 @@ const RATE_FIELDS = new Set([
   'rateSnapshotHourPriceArs',
   'rateSnapshotStayPriceArs',
   'rateSnapshotFractionPriceArs',
+  'rateSnapshotMediaEstadiaPriceArs',
 ]);
 
 const DISPLAY_FIELDS: Array<keyof EntrySnapshot> = [
@@ -132,100 +177,21 @@ const DISPLAY_FIELDS: Array<keyof EntrySnapshot> = [
   'payments',
 ];
 
-const NON_OWNER_AUDIT_CORRECTION_FIELDS = new Set(['color', 'notes']);
-
-/** Acciones sobre reservas (backend: `reservation.*`). */
-const RESERVATION_AUDIT_ACTIONS = [
-  'reservation.accepted',
-  'reservation.rejected',
-  'reservation.cancelled',
-  'reservation.refund_retried',
-  'reservation.refund_confirmed',
-  'reservation.refund_failed',
-  'reservation.late_payment_refunded',
-] as const;
-
-const OWNER_AUDIT_VISIBLE_ACTIONS = new Set<string>([
+/**
+ * Las únicas acciones que PUEDEN generar pérdida. Que estén acá no alcanza:
+ * además el evento tiene que tener plata en juego (ver `buildOwnerAuditRows`).
+ * Configuración (ARCA, Mercado Pago), reservas y certificados vencidos no le
+ * hacen perder plata al dueño por un uso indebido de la caja, y salen de la
+ * pantalla. Siguen en la base.
+ */
+const LOSS_AUDIT_ACTIONS = new Set<string>([
   'entry.corrected',
   'entry.deleted',
   'entry.undercharged',
-  'invoice.cert_expired',
-  'arca_account.certificate_expired',
-  'arca_account.renewal_prepared',
-  'mp_account.link_failed',
-  'mp_account.token_expired',
-  'payment_intent.cancel_mp_failed',
-  'payment_intent.refunded',
-  'entry.reservation_unlinked',
-  ...RESERVATION_AUDIT_ACTIONS,
 ]);
-
-const KNOWN_AUDIT_ACTIONS = new Set<string>([
-  'application.created',
-  'application.updated',
-  'application.submitted',
-  'application.document_added',
-  'application.rejected',
-  'user.promoted_to_owner',
-  'entity.approved',
-  'entity.rejected',
-  'entity.profile_updated',
-  'payment_method.toggled',
-  'entry.corrected',
-  'entry.deleted',
-  'rate.prices_propagated',
-  'entry.undercharged',
-  'entry.reservation_unlinked',
-  'lpr_event.registered',
-  'lpr_event.dismissed',
-  'lpr_event.suppressed',
-  'lpr_event.archived',
-  'lpr_event.unarchived',
-  'lpr_event.image_purged',
-  'parking.created',
-  'parking.updated',
-  'parking.deleted',
-  'user.role_updated',
-  'user.deleted',
-  'membership.created',
-  'membership.updated',
-  'membership.deleted',
-  'mp_account.linked',
-  'mp_account.unlinked',
-  'mp_account.link_failed',
-  'arca_account.linked',
-  'arca_account.unlinked',
-  'arca_account.renewal_prepared',
-  'arca_account.certificate_renewed',
-  'arca_account.certificate_expired',
-  'invoice.cert_expired',
-  'mp_account.token_refreshed',
-  'mp_account.token_expired',
-  'payment_intent.cancel_mp_failed',
-  'payment_intent.refunded',
-  ...RESERVATION_AUDIT_ACTIONS,
-]);
-
-function isExcludedOwnerAuditAction(action: string): boolean {
-  return action === 'rate.prices_propagated' || action.startsWith('lpr_event.');
-}
 
 export function isOwnerAuditVisible(action: string): boolean {
-  if (isExcludedOwnerAuditAction(action)) return false;
-  if (OWNER_AUDIT_VISIBLE_ACTIONS.has(action)) return true;
-  return !KNOWN_AUDIT_ACTIONS.has(action);
-}
-
-function hasOwnerVisibleCorrectionChange(event: AuditEvent): boolean {
-  if (event.action !== 'entry.corrected') return true;
-  const changedFields = readStringArray(
-    metadataRecord(event.metadata),
-    'changedFields',
-  );
-  if (changedFields.length === 0) return true;
-  return changedFields.some(
-    (field) => !NON_OWNER_AUDIT_CORRECTION_FIELDS.has(field),
-  );
+  return LOSS_AUDIT_ACTIONS.has(action);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -299,6 +265,11 @@ function readSnapshot(
       value,
       'rateSnapshotFractionPriceArs',
     ),
+    rateSnapshotMediaEstadiaPriceArs: readNumber(
+      value,
+      'rateSnapshotMediaEstadiaPriceArs',
+    ),
+    prepaidAmountArs: readNumber(value, 'prepaidAmountArs'),
     cashSessionId: readNullableString(value, 'cashSessionId'),
     ticketNumber: readNumber(value, 'ticketNumber'),
     payments,
@@ -603,19 +574,19 @@ function fmtSignedMoney0(value: number): string {
   return `${value > 0 ? '+' : '-'}${fmtMoney0(Math.abs(value))}`;
 }
 
-function amountTotal(snapshot: EntrySnapshot): number | null {
-  if (typeof snapshot.amountPaid === 'number') return snapshot.amountPaid;
-  if (!snapshot.payments?.length) return null;
-  return snapshot.payments.reduce((sum, payment) => sum + payment.amount, 0);
-}
-
 function correctionSummary(
   metadata: Record<string, unknown>,
   before: EntrySnapshot,
   after: EntrySnapshot,
   changedFields: string[],
+  risk: CorrectionRisk | null,
 ): string {
   const plate = after.plate ?? before.plate ?? readString(metadata, 'plate');
+  // Si la corrección puede generar pérdida, el resumen dice QUÉ la genera
+  // («Ingreso 2 h 37 min más tarde»), no la lista de campos tocados.
+  if (risk && risk.details.length > 0) {
+    return `Corrección${plate ? ` de ${plate}` : ''}: ${risk.details.join(' · ')}`;
+  }
   const labels = changedFieldLabels(changedFields);
   const fields =
     labels.length === 0
@@ -641,6 +612,7 @@ function moneyImpactFor(
   metadata: Record<string, unknown>,
   before: EntrySnapshot,
   after: EntrySnapshot,
+  risk: CorrectionRisk | null,
 ): { label: string; amount: number | null } {
   if (action === 'entry.deleted') {
     const amount = readNumber(metadata, 'amountPaid');
@@ -676,6 +648,13 @@ function moneyImpactFor(
     };
   }
 
+  if (action === 'entry.corrected' && risk) {
+    return {
+      label: `Pérdida ${fmtMoney0(risk.amount)}${risk.projected ? ' (proyectada)' : ''}`,
+      amount: -risk.amount,
+    };
+  }
+
   if (action === 'entry.corrected') {
     const economicImpact = readEconomicImpact(metadata);
     if (
@@ -694,8 +673,8 @@ function moneyImpactFor(
       };
     }
 
-    const beforeTotal = amountTotal(before);
-    const afterTotal = amountTotal(after);
+    const beforeTotal = chargedTotal(before);
+    const afterTotal = chargedTotal(after);
     if (
       beforeTotal !== null &&
       afterTotal !== null &&
@@ -730,7 +709,18 @@ export function buildAuditRow(event: AuditEvent): AuditRow {
     after.ticketNumber ??
     before.ticketNumber ??
     readNumber(metadata, 'ticketNumber');
-  const moneyImpact = moneyImpactFor(event.action, metadata, before, after);
+  const risk =
+    event.action === 'entry.corrected'
+      ? classifyCorrection(before, after, event.createdAt)
+      : null;
+  const moneyImpact = moneyImpactFor(
+    event.action,
+    metadata,
+    before,
+    after,
+    risk,
+  );
+  const loss = lossFor(event.action, metadata, risk);
   const economicImpact = readEconomicImpact(metadata);
   const reason = isReservationAction(event.action)
     ? reservationReason(metadata)
@@ -745,7 +735,7 @@ export function buildAuditRow(event: AuditEvent): AuditRow {
     readString(metadata, 'cashSessionId');
   const summary =
     event.action === 'entry.corrected'
-      ? correctionSummary(metadata, before, after, changedFields)
+      ? correctionSummary(metadata, before, after, changedFields, risk)
       : event.action === 'entry.undercharged'
         ? underchargeSummary(metadata)
         : event.action === 'invoice.cert_expired'
@@ -781,6 +771,7 @@ export function buildAuditRow(event: AuditEvent): AuditRow {
     isActiveEntry,
     leftAt: after.leftAt ?? before.leftAt,
     leftAtLocalDate: maybeDateKeyAr(after.leftAt ?? before.leftAt),
+    loss,
     metadata,
     moneyImpact: moneyImpact.label,
     origin,
@@ -808,7 +799,9 @@ export function buildAuditRow(event: AuditEvent): AuditRow {
     ]
       .filter(Boolean)
       .join(' '),
-    severity: event.severity,
+    // Un evento que puede generar pérdida es, como mínimo, una advertencia:
+    // los eventos viejos se grabaron con la severidad por campo tocado.
+    severity: loss && event.severity === 'info' ? 'warn' : event.severity,
     summary,
     ticketNumber:
       ticket === null || ticket === undefined ? '-' : String(ticket),
@@ -821,14 +814,46 @@ export function buildAuditRows(events: AuditEvent[]): AuditRow[] {
   return events.map(buildAuditRow);
 }
 
+/**
+ * Lo que ve el dueño: SÓLO eventos que pueden hacerle perder plata.
+ *
+ * Una corrección sin pérdida (cambio de medio de pago, de patente, tarifa más
+ * cara, ingreso movido antes) no aparece, ni una estadía borrada sin cobro.
+ * El `entry.undercharged` que se vuelve a emitir al corregir una estadía
+ * (`origin: 'history'`) tampoco: lo que bajó la corrección ya lo cuenta la
+ * propia corrección, y si no bajó nada es la alerta de la salida repetida.
+ */
 export function buildOwnerAuditRows(events: AuditEvent[]): AuditRow[] {
   return events
-    .filter(
-      (event) =>
-        isOwnerAuditVisible(event.action) &&
-        hasOwnerVisibleCorrectionChange(event),
-    )
-    .map(buildAuditRow);
+    .filter((event) => isOwnerAuditVisible(event.action))
+    .map(buildAuditRow)
+    .filter((row) => row.loss !== null);
+}
+
+function lossFor(
+  action: string,
+  metadata: Record<string, unknown>,
+  risk: CorrectionRisk | null,
+): AuditLoss | null {
+  if (action === 'entry.corrected') {
+    return risk
+      ? { kind: risk.kind, amount: risk.amount, projected: risk.projected }
+      : null;
+  }
+  if (action === 'entry.undercharged') {
+    if (readOrigin(metadata) === 'history') return null;
+    const delta = readNumber(metadata, 'delta');
+    return delta !== null && delta > 0.005
+      ? { kind: 'undercharged', amount: delta, projected: false }
+      : null;
+  }
+  if (action === 'entry.deleted') {
+    const amount = readNumber(metadata, 'amountPaid');
+    return amount !== null && amount > 0.005
+      ? { kind: 'deletedWithCharge', amount, projected: false }
+      : null;
+  }
+  return null;
 }
 
 export function correctionComparisons(row: AuditRow): AuditComparisonRow[] {

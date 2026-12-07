@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { AuditRow } from './auditUtils';
+import type { AuditLoss, AuditRow } from './auditUtils';
 import {
   chargeReductionAmount,
   computeRiskMetrics,
+  deletedWithChargeAmount,
   filterRowsByMetric,
   isEventMetric,
   metricMatches,
@@ -12,126 +13,92 @@ import {
 
 /**
  * El invariante que estos tests protegen: **el número de la card tiene que ser
- * igual a la cantidad de filas que aparecen al tocarla.**
+ * igual a la cantidad de filas que aparecen al tocarla**, y las barras del
+ * desglose tienen que sumar exactamente la pérdida posible.
  *
  * Es lo único que hace creíble a la pantalla. Si la card dice 12 y aparecen 3
  * filas, el dueño deja de confiar en los dos números.
  */
 
-function row(overrides: Partial<AuditRow> = {}): AuditRow {
-  return {
-    actionKind: 'other',
-    impactAmount: null,
-    economicImpact: null,
-    ...overrides,
-  } as AuditRow;
+function row(loss: AuditLoss | null): AuditRow {
+  return { actionKind: 'other', loss } as AuditRow;
 }
 
-const cobroBajo = row({ actionKind: 'entry.undercharged', impactAmount: 500 });
-const correccionBajaCobro = row({
-  actionKind: 'entry.corrected',
-  economicImpact: { chargedDelta: -300 } as AuditRow['economicImpact'],
+const cobroBajo = row({ kind: 'undercharged', amount: 500, projected: false });
+const montoRebajado = row({
+  kind: 'chargeReduction',
+  amount: 300,
+  projected: false,
 });
-const correccionBajaSugerido = row({
-  actionKind: 'entry.corrected',
-  economicImpact: { suggestedDelta: -200 } as AuditRow['economicImpact'],
+const ingresoMasTarde = row({
+  kind: 'scheduleOrRate',
+  amount: 200,
+  projected: true,
 });
-const correccionQueSube = row({
-  actionKind: 'entry.corrected',
-  economicImpact: {
-    chargedDelta: 400,
-    suggestedDelta: 400,
-  } as AuditRow['economicImpact'],
+const borradaConCobro = row({
+  kind: 'deletedWithCharge',
+  amount: 1000,
+  projected: false,
 });
-const eventoCualquiera = row();
+const sinPerdida = row(null);
+
+const filas = [
+  cobroBajo,
+  montoRebajado,
+  ingresoMasTarde,
+  borradaConCobro,
+  sinPerdida,
+];
 
 describe('importes por fila', () => {
-  it('un cobro bajo el sugerido cuenta su impacto', () => {
+  it('cada importe lee sólo su propia causa', () => {
     expect(underchargedAmount(cobroBajo)).toBe(500);
+    expect(chargeReductionAmount(montoRebajado)).toBe(300);
+    expect(suggestedReductionAmount(ingresoMasTarde)).toBe(200);
+    expect(deletedWithChargeAmount(borradaConCobro)).toBe(1000);
+
+    expect(chargeReductionAmount(cobroBajo)).toBe(0);
+    expect(underchargedAmount(ingresoMasTarde)).toBe(0);
   });
 
-  it('una corrección que BAJA lo cobrado cuenta el valor absoluto', () => {
-    expect(chargeReductionAmount(correccionBajaCobro)).toBe(300);
-  });
-
-  it('una corrección que SUBE lo cobrado no es pérdida', () => {
-    expect(chargeReductionAmount(correccionQueSube)).toBe(0);
-    expect(suggestedReductionAmount(correccionQueSube)).toBe(0);
-  });
-
-  it('un impacto negativo en un cobro bajo no se cuenta como ganancia', () => {
-    expect(
-      underchargedAmount(
-        row({ actionKind: 'entry.undercharged', impactAmount: -100 }),
-      ),
-    ).toBe(0);
-  });
-
-  it('un delta de medio centavo no cuenta como pérdida', () => {
-    // Vienen de restas sobre decimales: sin el margen, un cambio que no movió
-    // el precio aparecería como una pérdida de un centavo.
-    const ruido = row({
-      actionKind: 'entry.corrected',
-      economicImpact: { chargedDelta: -0.001 } as AuditRow['economicImpact'],
-    });
-    expect(chargeReductionAmount(ruido)).toBe(0);
-  });
-
-  it('sin economicImpact cae al impactAmount', () => {
-    const vieja = row({ actionKind: 'entry.corrected', impactAmount: -250 });
-    expect(chargeReductionAmount(vieja)).toBe(250);
+  it('una fila sin pérdida no suma en ninguna', () => {
+    expect(underchargedAmount(sinPerdida)).toBe(0);
+    expect(chargeReductionAmount(sinPerdida)).toBe(0);
+    expect(suggestedReductionAmount(sinPerdida)).toBe(0);
+    expect(deletedWithChargeAmount(sinPerdida)).toBe(0);
   });
 });
 
 describe('metricMatches', () => {
-  it('"pérdida posible" junta las DOS causas', () => {
-    expect(metricMatches(cobroBajo, 'possibleLoss')).toBe(true);
-    expect(metricMatches(correccionBajaCobro, 'possibleLoss')).toBe(true);
+  it('"pérdida posible" junta TODAS las causas, horario/tarifa incluido', () => {
+    // Antes el horario/tarifa quedaba afuera: mover el ingreso más tarde en un
+    // auto que seguía adentro no aparecía en ningún número de plata.
+    for (const fila of [
+      cobroBajo,
+      montoRebajado,
+      ingresoMasTarde,
+      borradaConCobro,
+    ]) {
+      expect(metricMatches(fila, 'possibleLoss')).toBe(true);
+    }
+    expect(metricMatches(sinPerdida, 'possibleLoss')).toBe(false);
   });
 
-  it('"pérdida posible" NO incluye un sugerido a la baja sin cobro menor', () => {
-    // Bajar el sugerido todavía no es plata perdida: es riesgo, y tiene su
-    // propia card.
-    expect(metricMatches(correccionBajaSugerido, 'possibleLoss')).toBe(false);
-    expect(
-      metricMatches(correccionBajaSugerido, 'suggestedReductionRisk'),
-    ).toBe(true);
-  });
-
-  it('las barras son cortes más finos que la card', () => {
+  it('cada barra es un corte de la card, sin solaparse', () => {
     expect(metricMatches(cobroBajo, 'underchargedLoss')).toBe(true);
     expect(metricMatches(cobroBajo, 'chargeReductionLoss')).toBe(false);
-    expect(metricMatches(correccionBajaCobro, 'chargeReductionLoss')).toBe(
-      true,
-    );
-    expect(metricMatches(correccionBajaCobro, 'underchargedLoss')).toBe(false);
-  });
-
-  it('un evento sin impacto económico no entra en ninguna', () => {
-    for (const key of [
-      'possibleLoss',
-      'suggestedReductionRisk',
-      'underchargedLoss',
-      'chargeReductionLoss',
-    ] as const) {
-      expect(metricMatches(eventoCualquiera, key)).toBe(false);
-    }
+    expect(metricMatches(montoRebajado, 'chargeReductionLoss')).toBe(true);
+    expect(metricMatches(montoRebajado, 'suggestedReductionRisk')).toBe(false);
+    expect(metricMatches(ingresoMasTarde, 'suggestedReductionRisk')).toBe(true);
+    expect(metricMatches(borradaConCobro, 'deletedWithChargeLoss')).toBe(true);
   });
 });
 
 describe('el número de la card coincide con las filas que muestra', () => {
-  const filas = [
-    cobroBajo,
-    correccionBajaCobro,
-    correccionBajaSugerido,
-    correccionQueSube,
-    eventoCualquiera,
-  ];
-
-  it('pérdida posible: 2 filas y $800', () => {
+  it('pérdida posible: 4 filas y $2.000', () => {
     const metrics = computeRiskMetrics(filas, 0);
-    expect(metrics.possibleLoss).toBe(800);
-    expect(filterRowsByMetric(filas, 'possibleLoss')).toHaveLength(2);
+    expect(metrics.possibleLoss).toBe(2000);
+    expect(filterRowsByMetric(filas, 'possibleLoss')).toHaveLength(4);
   });
 
   it('cada barra filtra exactamente las filas que sumó', () => {
@@ -140,26 +107,36 @@ describe('el número de la card coincide con las filas que muestra', () => {
     expect(filterRowsByMetric(filas, 'underchargedLoss')).toEqual([cobroBajo]);
     expect(metrics.chargeReductionLoss).toBe(300);
     expect(filterRowsByMetric(filas, 'chargeReductionLoss')).toEqual([
-      correccionBajaCobro,
+      montoRebajado,
     ]);
     expect(metrics.suggestedReductionRisk).toBe(200);
     expect(filterRowsByMetric(filas, 'suggestedReductionRisk')).toEqual([
-      correccionBajaSugerido,
+      ingresoMasTarde,
+    ]);
+    expect(metrics.deletedWithChargeLoss).toBe(1000);
+    expect(filterRowsByMetric(filas, 'deletedWithChargeLoss')).toEqual([
+      borradaConCobro,
     ]);
   });
 
-  it('una métrica en cero no filtra ninguna fila', () => {
-    const solo = [eventoCualquiera, correccionQueSube];
-    const metrics = computeRiskMetrics(solo, 0);
-    expect(metrics.possibleLoss).toBe(0);
-    expect(filterRowsByMetric(solo, 'possibleLoss')).toEqual([]);
+  it('el desglose cierra: las barras suman el total del encabezado', () => {
+    const metrics = computeRiskMetrics(filas, 0);
+    expect(
+      metrics.underchargedLoss +
+        metrics.chargeReductionLoss +
+        metrics.suggestedReductionRisk +
+        metrics.deletedWithChargeLoss,
+    ).toBe(metrics.possibleLoss);
   });
 
-  it('las dos barras de pérdida suman exactamente la card', () => {
-    const metrics = computeRiskMetrics(filas, 0);
-    expect(metrics.underchargedLoss + metrics.chargeReductionLoss).toBe(
-      metrics.possibleLoss,
-    );
+  it('los descartes sospechosos son sólo un contador: no suman plata', () => {
+    // Decisión del dueño: en la playa piloto muchos autos salen a la calle a
+    // darse vuelta y se descartan con razón. Si alguien quiere ponerles un
+    // monto, tiene que romper este test a propósito.
+    const sinDescartes = computeRiskMetrics(filas, 0);
+    const conDescartes = computeRiskMetrics(filas, 37);
+    expect(conDescartes.suspiciousDismissals).toBe(37);
+    expect(conDescartes.possibleLoss).toBe(sinDescartes.possibleLoss);
   });
 
   it('"eventos auditables" es el total del período, sin filtrar', () => {
@@ -171,37 +148,17 @@ describe('el número de la card coincide con las filas que muestra', () => {
   });
 
   it('una métrica en cero no tiene filas: por eso la card se deshabilita', () => {
-    // El invariante al revés. Si el número es 0 y el filtro igual devolviera
-    // filas, deshabilitar la card estaría escondiendo datos.
-    const sinPerdidas = [correccionQueSube, eventoCualquiera];
-    const metrics = computeRiskMetrics(sinPerdidas, 0);
-
+    const metrics = computeRiskMetrics([sinPerdida], 0);
     expect(metrics.possibleLoss).toBe(0);
-    expect(metrics.underchargedLoss).toBe(0);
-    expect(metrics.chargeReductionLoss).toBe(0);
-    expect(metrics.suggestedReductionRisk).toBe(0);
-
     for (const key of [
       'possibleLoss',
       'underchargedLoss',
       'chargeReductionLoss',
       'suggestedReductionRisk',
+      'deletedWithChargeLoss',
     ] as const) {
-      expect(filterRowsByMetric(sinPerdidas, key)).toEqual([]);
+      expect(filterRowsByMetric([sinPerdida], key)).toEqual([]);
     }
-  });
-
-  it('el desglose cierra: las barras suman el total del encabezado', () => {
-    // El riesgo por horario/tarifa NO entra en esa suma, y por eso su barra
-    // salió del desglose: quedaba debajo de un total al que no aportaba.
-    const metrics = computeRiskMetrics(filas, 0);
-    expect(metrics.underchargedLoss + metrics.chargeReductionLoss).toBe(
-      metrics.possibleLoss,
-    );
-    expect(metrics.suggestedReductionRisk).toBeGreaterThan(0);
-    expect(metrics.possibleLoss).not.toBe(
-      metrics.possibleLoss + metrics.suggestedReductionRisk,
-    );
   });
 });
 
@@ -214,6 +171,6 @@ describe('isEventMetric', () => {
 
   it('el resto sí', () => {
     expect(isEventMetric('possibleLoss')).toBe(true);
-    expect(isEventMetric('underchargedLoss')).toBe(true);
+    expect(isEventMetric('deletedWithChargeLoss')).toBe(true);
   });
 });
