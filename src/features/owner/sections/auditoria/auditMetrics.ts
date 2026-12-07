@@ -1,4 +1,4 @@
-import type { AuditRow } from './auditUtils';
+import type { AuditLossKind, AuditRow } from './auditUtils';
 
 /**
  * Las métricas de arriba de Auditoría, y el filtro que abren al tocarlas.
@@ -21,15 +21,22 @@ import type { AuditRow } from './auditUtils';
 
 /** Qué card o barra está seleccionada. `null` = sin filtro, se ve todo. */
 export type AuditMetricKey =
-  /** Card: lo que se dejó de cobrar, por las dos causas juntas. */
+  /** Card: toda la plata que se puede haber perdido, sumando cada causa. */
   | 'possibleLoss'
-  /** Card y barra: correcciones que bajaron el precio sugerido. */
+  /** Card y barra: correcciones de horario o tarifa que bajan lo que se debía cobrar. */
   | 'suggestedReductionRisk'
-  /** Barra: cobros por debajo del sugerido. */
+  /** Barra: cobros por debajo del sugerido al dar la salida. */
   | 'underchargedLoss'
   /** Barra: correcciones que bajaron lo cobrado. */
   | 'chargeReductionLoss'
-  /** Card: vive en la otra pestaña (patentes descartadas con buena lectura). */
+  /** Barra: estadías borradas que tenían plata cobrada. */
+  | 'deletedWithChargeLoss'
+  /**
+   * Card: vive en la otra pestaña (patentes descartadas con buena lectura).
+   * Es SÓLO un contador: no suma plata. En la playa piloto muchos autos salen
+   * a la calle a darse vuelta y el operador los descarta con razón; ponerles
+   * un monto inflaría la pérdida con algo que no lo es.
+   */
   | 'suspiciousDismissals';
 
 /**
@@ -45,43 +52,35 @@ export function isEventMetric(key: AuditMetricKey): key is AuditEventMetricKey {
   return key !== 'suspiciousDismissals';
 }
 
-/**
- * Margen para comparar plata contra cero.
- *
- * Los deltas vienen de restas sobre decimales, así que un cambio que no movió
- * el precio puede quedar en -0,0000001 y contarse como una pérdida de un
- * centavo. Medio centavo es más chico que la unidad más chica que existe en
- * pesos, así que nada real cae adentro de esta ventana.
- */
-const EPSILON = 0.005;
+function lossOf(row: AuditRow, kind: AuditLossKind): number {
+  return row.loss?.kind === kind ? row.loss.amount : 0;
+}
 
 /** Lo que se dejó de cobrar en esta fila por cobrar menos que el sugerido. */
 export function underchargedAmount(row: AuditRow): number {
-  if (row.actionKind !== 'entry.undercharged') return 0;
-  return Math.max(row.impactAmount ?? 0, 0);
+  return lossOf(row, 'undercharged');
 }
 
 /** Lo que se dejó de cobrar en esta fila por una corrección a la baja. */
 export function chargeReductionAmount(row: AuditRow): number {
-  if (row.actionKind !== 'entry.corrected') return 0;
-  const delta = row.economicImpact?.chargedDelta ?? row.impactAmount ?? null;
-  if (delta === null || delta >= -EPSILON) return 0;
-  return Math.abs(delta);
+  return lossOf(row, 'chargeReduction');
 }
 
 /**
- * Cuánto bajó el PRECIO SUGERIDO en esta fila.
+ * Lo que dejó de deberse en esta fila por mover horarios o cambiar la tarifa.
  *
- * No es plata perdida todavía: es que alguien cambió el horario o la tarifa de
- * una estadía y por eso el sistema ahora sugiere cobrar menos. Puede ser una
- * corrección legítima o la forma de justificar un cobro bajo, y por eso se
- * mide aparte en vez de sumarse a la pérdida.
+ * Antes se mostraba aparte y no sumaba a la pérdida. Ahora suma: si no, mover
+ * el ingreso más tarde en un auto que sigue adentro —donde todavía no hay
+ * cobro que comparar— no aparecía en ningún lado. Con la estadía abierta el
+ * monto es una proyección: el egreso se supone en el momento de corregir.
  */
 export function suggestedReductionAmount(row: AuditRow): number {
-  if (row.actionKind !== 'entry.corrected') return 0;
-  const delta = row.economicImpact?.suggestedDelta;
-  if (delta === null || delta === undefined || delta >= -EPSILON) return 0;
-  return Math.abs(delta);
+  return lossOf(row, 'scheduleOrRate');
+}
+
+/** Lo que se retiró de caja al borrar una estadía cobrada. */
+export function deletedWithChargeAmount(row: AuditRow): number {
+  return lossOf(row, 'deletedWithCharge');
 }
 
 /** Si esta fila es una de las que cuenta la métrica. */
@@ -96,12 +95,12 @@ export function metricMatches(
       return chargeReductionAmount(row) > 0;
     case 'suggestedReductionRisk':
       return suggestedReductionAmount(row) > 0;
+    case 'deletedWithChargeLoss':
+      return deletedWithChargeAmount(row) > 0;
     case 'possibleLoss':
-      // La card de arriba: las dos causas de pérdida juntas. Una misma
-      // corrección puede bajar lo cobrado Y el sugerido, así que una fila
-      // puede entrar acá y además en la card de riesgo. No es doble conteo:
-      // son dos preguntas distintas sobre el mismo hecho.
-      return underchargedAmount(row) > 0 || chargeReductionAmount(row) > 0;
+      // Cada fila tiene UNA sola causa (`row.loss.kind`), así que las barras
+      // del desglose suman exactamente el total, sin contar nada dos veces.
+      return (row.loss?.amount ?? 0) > 0;
   }
 }
 
@@ -116,6 +115,7 @@ export function filterRowsByMetric(
 
 export type AuditRiskMetrics = {
   chargeReductionLoss: number;
+  deletedWithChargeLoss: number;
   periodEvents: number;
   possibleLoss: number;
   suspiciousDismissals: number;
@@ -130,6 +130,9 @@ export type AuditRiskMetrics = {
  * período es la autoridad y las cards lo resumen. Si las cards siguieran los
  * filtros de la tabla, tocar una card —que limpia esos filtros— cambiaría el
  * número justo cuando el usuario fue a buscarlo.
+ *
+ * `suspiciousDismissals` entra como una cantidad y sale igual: no toca la
+ * plata.
  */
 export function computeRiskMetrics(
   periodRows: AuditRow[],
@@ -138,17 +141,24 @@ export function computeRiskMetrics(
   let underchargedLoss = 0;
   let chargeReductionLoss = 0;
   let suggestedReductionRisk = 0;
+  let deletedWithChargeLoss = 0;
 
   periodRows.forEach((row) => {
     underchargedLoss += underchargedAmount(row);
     chargeReductionLoss += chargeReductionAmount(row);
     suggestedReductionRisk += suggestedReductionAmount(row);
+    deletedWithChargeLoss += deletedWithChargeAmount(row);
   });
 
   return {
     chargeReductionLoss,
+    deletedWithChargeLoss,
     periodEvents: periodRows.length,
-    possibleLoss: underchargedLoss + chargeReductionLoss,
+    possibleLoss:
+      underchargedLoss +
+      chargeReductionLoss +
+      suggestedReductionRisk +
+      deletedWithChargeLoss,
     suspiciousDismissals,
     suggestedReductionRisk,
     underchargedLoss,

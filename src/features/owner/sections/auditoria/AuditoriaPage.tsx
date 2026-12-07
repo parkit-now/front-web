@@ -1062,13 +1062,14 @@ function AuditRiskOverview({
   metrics: AuditRiskMetrics;
   onSelectMetric: (key: AuditMetricKey | null) => void;
 }) {
-  // Sólo las dos barras que QUEDAN en el desglose. El riesgo por horario o
-  // tarifa salió de acá: no suma al total del encabezado —es riesgo, no plata
-  // perdida— y una barra debajo de un total que no suma a ese total se lee
-  // siempre mal. Su número vive en su propia card.
+  // Una barra por cada causa de pérdida. Cada evento tiene una sola causa, así
+  // que las barras suman exactamente el total del encabezado. Los descartes de
+  // patentes NO están: son un contador, no plata.
   const maxRisk = Math.max(
     metrics.underchargedLoss,
     metrics.chargeReductionLoss,
+    metrics.suggestedReductionRisk,
+    metrics.deletedWithChargeLoss,
   );
 
   // Tocar la card activa la apaga. Sin esto, la única forma de volver a ver
@@ -1092,7 +1093,7 @@ function AuditRiskOverview({
       <MetricCard
         active={activeMetric === 'suggestedReductionRisk'}
         empty={metrics.suggestedReductionRisk <= 0}
-        hint="Ver las correcciones que bajaron el precio sugerido"
+        hint="Ver las correcciones de horario o tarifa que bajan lo que se debía cobrar (estimado si el auto seguía adentro)"
         icon={<IconTrending size={18} />}
         label="Riesgo por horario/tarifa"
         onSelect={toggle('suggestedReductionRisk')}
@@ -1102,7 +1103,7 @@ function AuditRiskOverview({
       <MetricCard
         active={activeMetric === 'suspiciousDismissals'}
         empty={metrics.suspiciousDismissals <= 0}
-        hint="Ver las patentes descartadas que se habían leído bien"
+        hint="Cantidad de patentes descartadas que se habían leído bien. No suma a la pérdida"
         icon={<IconCar size={18} />}
         label="Descartes sospechosos"
         onSelect={toggle('suspiciousDismissals')}
@@ -1138,6 +1139,20 @@ function AuditRiskOverview({
           onSelect={toggle('chargeReductionLoss')}
           value={metrics.chargeReductionLoss}
           max={maxRisk}
+        />
+        <RiskBar
+          active={activeMetric === 'suggestedReductionRisk'}
+          label="Horario o tarifa más barata"
+          max={maxRisk}
+          onSelect={toggle('suggestedReductionRisk')}
+          value={metrics.suggestedReductionRisk}
+        />
+        <RiskBar
+          active={activeMetric === 'deletedWithChargeLoss'}
+          label="Estadías borradas con cobro"
+          max={maxRisk}
+          onSelect={toggle('deletedWithChargeLoss')}
+          value={metrics.deletedWithChargeLoss}
         />
       </div>
     </div>
