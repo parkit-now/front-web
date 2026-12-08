@@ -58,6 +58,7 @@ interface Props {
    * el formulario que usa el componente.
    */
   required?: boolean;
+  invalidFields?: readonly AddressTextField[];
 }
 
 /** Estado del buscador. `idle` = todavía no se buscó nada en esta sesión. */
@@ -150,6 +151,7 @@ export function AddressPicker({
   provider = georefProvider,
   collapsible = false,
   required = false,
+  invalidFields = [],
 }: Props) {
   const uid = useId();
   const [query, setQuery] = useState('');
@@ -448,22 +450,23 @@ export function AddressPicker({
         data-testid={`address-field-${field}`}
         label={label}
         value={value[field]}
+        error={
+          invalidFields.includes(field) ? 'Completá este campo.' : undefined
+        }
         placeholder={detailReadOnly ? undefined : placeholder}
         disabled={disabled}
         // `readOnly` y NO `disabled`: un input deshabilitado se saltea en la
         // navegación por teclado y los lectores de pantalla no lo anuncian. El
         // dato tiene que poder leerse y copiarse aunque no se pueda editar.
         readOnly={detailReadOnly}
-        // El asterisco cuelga de `required`, NO sólo de `manualMode`: con
-        // `collapsible={false}` (ConfigPerfil) `manualMode` es siempre true, y
-        // ahí el domicilio NO es obligatorio — hay tenants viejos con la
-        // dirección en `null`. Marcarlos sería mentirle al dueño sobre algo que
-        // el formulario no exige.
+        // El formulario decide si exige un domicilio completo al guardar.
         required={required && manualMode && REQUIRED_FIELDS.includes(field)}
         style={
-          detailReadOnly
-            ? { background: 'var(--surface-2, #f2f5fa)', cursor: 'text' }
-            : undefined
+          invalidFields.includes(field)
+            ? { borderColor: 'var(--err-text, #b42318)' }
+            : detailReadOnly
+              ? { background: 'var(--surface-2, #f2f5fa)', cursor: 'text' }
+              : undefined
         }
         onChange={(e) => updateField(field, e.target.value)}
       />
@@ -684,6 +687,11 @@ export function AddressPicker({
             data-testid="address-field-stateName"
             label="Provincia"
             value={value.stateName}
+            error={
+              invalidFields.includes('stateName')
+                ? 'Elegí la provincia.'
+                : undefined
+            }
             options={AR_PROVINCES}
             placeholder="Elegí la provincia"
             disabled={disabled}
@@ -697,6 +705,11 @@ export function AddressPicker({
             data-testid="address-field-cityName"
             label="Localidad"
             value={value.cityName}
+            error={
+              invalidFields.includes('cityName')
+                ? 'Elegí la localidad.'
+                : undefined
+            }
             options={cities}
             placeholder={
               provinceReady

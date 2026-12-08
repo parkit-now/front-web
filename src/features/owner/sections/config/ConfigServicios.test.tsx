@@ -80,6 +80,12 @@ vi.mock('../../services/vehicle-types', () => ({
 
 function service(overrides: Partial<ServiceItem> = {}): ServiceItem {
   return {
+    version: 1,
+    reservationCategoryRates: (['car', 'suv'] as const).map((category) => ({
+      category,
+      rateId: 'rate-1',
+      available: true,
+    })),
     code: 'ADVANCE_RESERVATION',
     enabled: false,
     reservableSpots: 8,
@@ -130,8 +136,32 @@ describe('ConfigServicios', () => {
 
     expect(pageText()).toContain('Servicios');
     expect(pageText()).toContain('Plazas reservables');
-    expect(pageText()).toContain('Así lo ve el conductor');
+    expect(pageText()).toContain('Vehículos y tarifas de reserva');
     expect(pageText()).toContain('Mercado Pago vinculado.');
+  });
+
+  it('no marca lista la configuracion de vehiculos sin tarifas asignadas', async () => {
+    services.listServices.mockResolvedValue([
+      service({
+        reservationCategoryRates: [
+          { category: 'car', rateId: null, available: false },
+          { category: 'suv', rateId: null, available: false },
+        ],
+        readiness: { ready: false, missing: ['rate'] },
+      }),
+    ]);
+    await mount(<ConfigServicios />);
+    const section = document.querySelector('#reservas-vehiculos')!;
+    expect(section.textContent).toContain('Pendiente');
+    expect(section.textContent).not.toContain('Listo');
+    await change(field('Plazas reservables'), '12');
+    await click('Guardar');
+    expect(services.updateService).not.toHaveBeenCalled();
+    expect(
+      document
+        .querySelector('#reservation-rate-car')
+        ?.getAttribute('aria-invalid'),
+    ).toBe('true');
   });
 
   it('activa las reservas', async () => {
@@ -181,7 +211,7 @@ describe('ConfigServicios', () => {
 
     await change(field('Plazas reservables'), '12');
     await change(
-      document.querySelector<HTMLSelectElement>('#reservation-rate')!,
+      document.querySelector<HTMLSelectElement>('#reservation-rate-car')!,
       'rate-2',
     );
     await change(
@@ -195,7 +225,11 @@ describe('ConfigServicios', () => {
       'ADVANCE_RESERVATION',
       expect.objectContaining({
         reservableSpots: 12,
-        reservationRateId: 'rate-2',
+        reservationCategoryRates: [
+          { category: 'car', rateId: 'rate-2' },
+          { category: 'suv', rateId: 'rate-1' },
+        ],
+        expectedVersion: 1,
         acceptanceMode: 'manual',
       }),
     );
@@ -205,20 +239,26 @@ describe('ConfigServicios', () => {
   it('cambia las categorías que pueden reservar', async () => {
     await mount(<ConfigServicios />);
 
-    const moto = [
-      ...document.querySelectorAll<HTMLElement>('[role="checkbox"]'),
-    ].find((element) => element.textContent?.includes('Moto'))!;
+    const moto = document.querySelector<HTMLElement>(
+      '[aria-label="Permitir reservas para Moto"]',
+    )!;
     await click(moto);
+    await change(
+      document.querySelector<HTMLSelectElement>(
+        '#reservation-rate-motorcycle',
+      )!,
+      'rate-1',
+    );
     await click('Guardar');
 
     expect(services.updateService).toHaveBeenCalledWith(
       'tenant',
       'ADVANCE_RESERVATION',
       expect.objectContaining({
-        reservationVehicleCategories: expect.arrayContaining([
-          'car',
-          'suv',
-          'motorcycle',
+        reservationCategoryRates: expect.arrayContaining([
+          { category: 'car', rateId: 'rate-1' },
+          { category: 'suv', rateId: 'rate-1' },
+          { category: 'motorcycle', rateId: 'rate-1' },
         ]) as unknown,
       }),
     );

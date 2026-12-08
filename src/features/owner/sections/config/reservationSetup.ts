@@ -1,4 +1,3 @@
-import { calcStayPrice } from '../../../../shared/pricing/calcStayPrice';
 import {
   SCHEDULE_DAYS,
   type ScheduleRange,
@@ -25,11 +24,12 @@ export type HoursMode = ServiceItem['reservationHoursMode'];
 
 /** Texto de los campos numéricos tal cual los tipea la persona. */
 export interface ReservationForm {
+  version: number;
+  categoryRates: Record<string, string>;
   reservableSpots: string;
   categories: ReservationVehicleCategory[];
   hoursMode: HoursMode;
   ranges: ScheduleRange[];
-  rateId: string;
   acceptanceMode: AcceptanceMode;
   approvalWindowMinutes: string;
   /** Cancelación gratis hasta [n] [minutos|horas] antes (0–1440 min). */
@@ -143,12 +143,15 @@ export function toReservationForm(
   hours: ReservationHours,
 ): ReservationForm {
   return {
+    version: service.version,
+    categoryRates: Object.fromEntries(
+      service.reservationCategoryRates.map((r) => [r.category, r.rateId ?? '']),
+    ),
     reservableSpots:
       service.reservableSpots === null ? '' : String(service.reservableSpots),
     categories: [...service.reservationVehicleCategories],
     hoursMode: hours.mode,
     ranges: sortRanges(hours.ranges),
-    rateId: service.reservationRateId ?? '',
     acceptanceMode: service.acceptanceMode,
     approvalWindowMinutes: String(service.approvalWindowMinutes),
     ...(() => {
@@ -190,6 +193,13 @@ function canonical(form: ReservationForm) {
   } = form;
   return {
     ...rest,
+    version: undefined,
+    categoryRates: Object.fromEntries(
+      form.categories
+        .slice()
+        .sort()
+        .map((c) => [c, form.categoryRates[c] ?? '']),
+    ),
     earlyArrivalMax: key(earlyArrivalMaxValue, earlyArrivalMaxUnit),
     freeCancel: key(freeCancelValue, freeCancelUnit),
     grace: key(graceValue, graceUnit, GRACE_LIMIT),
@@ -219,6 +229,7 @@ export function hoursChanged(
 }
 
 export type ReservationFormField =
+  | 'categoryRates'
   | 'reservableSpots'
   | 'approvalWindowMinutes'
   | 'freeCancelMinutes'
@@ -252,6 +263,9 @@ export function buildServicePatch(
 ): { patch: UpdateServiceInput } | { errors: FormErrors } {
   const errors: FormErrors = {};
   const patch: UpdateServiceInput = {};
+  if (form.categories.some((c) => !form.categoryRates[c])) {
+    errors.categoryRates = 'Elegí una tarifa para cada categoría habilitada.';
+  }
 
   if (form.reservableSpots.trim() !== initial.reservableSpots.trim()) {
     if (form.reservableSpots.trim() === '') {
@@ -327,17 +341,18 @@ export function buildServicePatch(
     }
   }
 
-  if (form.rateId !== initial.rateId) {
-    patch.reservationRateId = form.rateId === '' ? null : form.rateId;
-  }
   if (form.acceptanceMode !== initial.acceptanceMode) {
     patch.acceptanceMode = form.acceptanceMode;
   }
   if (
-    JSON.stringify([...form.categories].sort()) !==
-    JSON.stringify([...initial.categories].sort())
+    JSON.stringify(canonical(form).categoryRates) !==
+    JSON.stringify(canonical(initial).categoryRates)
   ) {
-    patch.reservationVehicleCategories = [...form.categories];
+    patch.reservationCategoryRates = form.categories.map((category) => ({
+      category,
+      rateId: form.categoryRates[category],
+    }));
+    patch.expectedVersion = form.version;
   }
 
   return Object.keys(errors).length > 0 ? { errors } : { patch };
@@ -403,7 +418,7 @@ export const SECTION_IDS: Record<ReservationRequirement, string> = {
   spots: 'reservas-plazas',
   hours: 'reservas-horario',
   vehicles: 'reservas-vehiculos',
-  rate: 'reservas-precio',
+  rate: 'reservas-vehiculos',
 };
 
 /**
@@ -450,30 +465,27 @@ export function readMissingFromProblem(
 
 export interface PricePreviewRow {
   label: string;
-  minutes: number;
   price: number;
+  uncapped?: boolean;
 }
 
-const PREVIEW_STAYS = [
-  { label: '1 h', minutes: 60 },
-  { label: '1 h 30', minutes: 90 },
-  { label: '3 h', minutes: 180 },
-];
-
-/** Lo que vería el conductor a 1 h, 1 h 30 y 3 h con la tarifa elegida. */
+/** Valores publicados de la tarifa; los topes en cero no son precios gratuitos. */
 export function buildPricePreview(rate: Rate | undefined): PricePreviewRow[] {
   if (!rate) return [];
-  const prices = {
-    hour: rate.hourPriceArs,
-    fraction: rate.fractionPriceArs,
-    mediaEstadia: rate.mediaEstadiaPriceArs,
-    stay: rate.stayPriceArs,
-  };
-  return PREVIEW_STAYS.map(({ label, minutes }) => ({
-    label,
-    minutes,
-    price: calcStayPrice(minutes, prices),
-  }));
+  return [
+    { label: 'Hora', price: rate.hourPriceArs },
+    { label: 'Fracción (5 min)', price: rate.fractionPriceArs },
+    {
+      label: 'Media estadía',
+      price: rate.mediaEstadiaPriceArs,
+      uncapped: rate.mediaEstadiaPriceArs <= 0,
+    },
+    {
+      label: 'Estadía',
+      price: rate.stayPriceArs,
+      uncapped: rate.stayPriceArs <= 0,
+    },
+  ];
 }
 
 export function formatArs(amount: number): string {

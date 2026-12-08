@@ -20,6 +20,12 @@ import {
 } from './reservationSetup';
 
 const service: ServiceItem = {
+  version: 1,
+  reservationCategoryRates: (['car', 'suv'] as const).map((category) => ({
+    category,
+    rateId: 'rate-1',
+    available: true,
+  })),
   code: 'ADVANCE_RESERVATION',
   enabled: false,
   reservableSpots: 8,
@@ -97,7 +103,6 @@ describe('buildServicePatch', () => {
         ...initial,
         reservableSpots: '10',
         categories: ['car'],
-        rateId: '',
         acceptanceMode: 'manual',
         lateCancelRefundPct: '50',
       },
@@ -106,12 +111,29 @@ describe('buildServicePatch', () => {
     expect(result).toEqual({
       patch: {
         reservableSpots: 10,
-        reservationVehicleCategories: ['car'],
-        reservationRateId: null,
+        reservationCategoryRates: [{ category: 'car', rateId: 'rate-1' }],
+        expectedVersion: 1,
         acceptanceMode: 'manual',
         lateCancelRefundPct: 50,
       },
     });
+  });
+
+  it('no publica categorías sin tarifa y no copia la tarifa única anterior', () => {
+    const pending = toReservationForm(
+      { ...service, reservationCategoryRates: [] },
+      hours,
+    );
+    expect(pending.categoryRates).toEqual({});
+    expect(buildServicePatch(pending, initial)).toHaveProperty(
+      'errors.categoryRates',
+    );
+    expect(
+      buildServicePatch(
+        { ...initial, categoryRates: { car: 'rate-1', suv: '' } },
+        initial,
+      ),
+    ).toHaveProperty('errors.categoryRates');
   });
 
   it('vaciar las plazas manda null', () => {
@@ -391,13 +413,26 @@ describe('readMissingFromProblem', () => {
 });
 
 describe('buildPricePreview', () => {
-  it('calcula 1 h, 1 h 30 y 3 h con calcStayPrice', () => {
-    // Hora completa + 6 fracciones de 5 min (min 61-90) + 24 (min 61-180).
-    expect(buildPricePreview(rate)).toEqual([
-      { label: '1 h', minutes: 60, price: 1500 },
-      { label: '1 h 30', minutes: 90, price: 1500 + 6 * 125 },
-      { label: '3 h', minutes: 180, price: 1500 + 1500 + 1500 },
+  it('muestra los cuatro valores configurados sin calcular duraciones', () => {
+    expect(
+      buildPricePreview({
+        ...rate,
+        mediaEstadiaPriceArs: 9000,
+        stayPriceArs: 15000,
+      }),
+    ).toEqual([
+      { label: 'Hora', price: 1500 },
+      { label: 'Fracción (5 min)', price: 125 },
+      { label: 'Media estadía', price: 9000, uncapped: false },
+      { label: 'Estadía', price: 15000, uncapped: false },
     ]);
+  });
+  it('distingue los topes ausentes de un precio gratuito', () => {
+    expect(
+      buildPricePreview(rate)
+        .slice(2)
+        .every((row) => row.uncapped),
+    ).toBe(true);
   });
   it('sin tarifa no hay vista previa', () => {
     expect(buildPricePreview(undefined)).toEqual([]);

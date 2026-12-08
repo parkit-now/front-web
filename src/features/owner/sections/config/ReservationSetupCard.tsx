@@ -2,9 +2,11 @@ import {
   useEffect,
   useMemo,
   useState,
+  useRef,
   type CSSProperties,
   type ReactNode,
 } from 'react';
+import './reservationSetup.css';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation } from 'react-router-dom';
 import { Alert } from '../../../../shared/components/ui/Alert';
@@ -135,6 +137,7 @@ export function ReservationSetupCard({ service }: ReservationSetupCardProps) {
   );
 
   const [form, setForm] = useState<ReservationForm | null>(null);
+  const baseline = useRef<ReservationForm | null>(null);
   const [errors, setErrors] = useState<FormErrors>({});
   const [hoursError, setHoursError] = useState<string | null>(null);
   const [failedRequirements, setFailedRequirements] = useState<
@@ -153,24 +156,16 @@ export function ReservationSetupCard({ service }: ReservationSetupCardProps) {
       ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, [hash, formReady]);
 
-  // Dos efectos (uno por origen de datos) para que un refetch de los horarios
-  // no pise lo que se está editando en el resto del formulario, y al revés.
+  // A remote refresh must not overwrite an unsaved draft, including its hours.
   useEffect(() => {
     if (!initial) return;
-    setForm((prev) => ({
-      ...initial,
-      hoursMode: prev?.hoursMode ?? initial.hoursMode,
-      ranges: prev?.ranges ?? initial.ranges,
-    }));
-  }, [service]);
-  useEffect(() => {
-    if (!initial) return;
-    setForm((prev) =>
-      prev
-        ? { ...prev, hoursMode: initial.hoursMode, ranges: initial.ranges }
-        : initial,
-    );
-  }, [hoursQuery.data]);
+    setForm((prev) => {
+      if (prev && baseline.current && isDirty(prev, baseline.current))
+        return prev;
+      baseline.current = initial;
+      return initial;
+    });
+  }, [initial]);
 
   const dirty = form && initial ? isDirty(form, initial) : false;
 
@@ -226,7 +221,16 @@ export function ReservationSetupCard({ service }: ReservationSetupCardProps) {
           if (step === 'hours' && input.hours) {
             await putReservationHours(sucursalId, input.hours);
           } else if (step === 'config') {
-            await updateService(sucursalId, 'ADVANCE_RESERVATION', input.patch);
+            await updateService(sucursalId, 'ADVANCE_RESERVATION', {
+              ...input.patch,
+              ...(input.patch.expectedVersion !== undefined
+                ? {
+                    expectedVersion:
+                      input.patch.expectedVersion +
+                      (done.includes('hours') ? 1 : 0),
+                  }
+                : {}),
+            });
           }
         } catch (cause) {
           throw new PartialSaveError(cause, done);
@@ -235,6 +239,8 @@ export function ReservationSetupCard({ service }: ReservationSetupCardProps) {
       }
     },
     onSuccess: () => {
+      setForm(null);
+      baseline.current = null;
       setHoursError(null);
       setFailedRequirements([]);
       showToast({
@@ -269,6 +275,24 @@ export function ReservationSetupCard({ service }: ReservationSetupCardProps) {
   function handleSave() {
     if (!form || !initial) return;
     const built = buildServicePatch(form, initial);
+    if (
+      form.categories.some(
+        (c) => !rates.some((r) => r.id === form.categoryRates[c] && r.isActive),
+      )
+    ) {
+      setErrors({
+        categoryRates:
+          'Elegí una tarifa activa para cada categoría habilitada.',
+      });
+      return;
+    }
+    if (!capacityTotal || Number(form.reservableSpots) > capacityTotal) {
+      setErrors({
+        reservableSpots:
+          'Configurá la capacidad total y elegí un cupo que no la supere.',
+      });
+      return;
+    }
     if ('errors' in built) {
       setErrors(built.errors);
       return;
@@ -297,6 +321,7 @@ export function ReservationSetupCard({ service }: ReservationSetupCardProps) {
   }
 
   function handleDiscard() {
+    baseline.current = initial;
     if (initial) setForm(initial);
     setErrors({});
     setHoursError(null);
@@ -326,8 +351,6 @@ export function ReservationSetupCard({ service }: ReservationSetupCardProps) {
   );
   const mpLinked = mpQuery.data?.status === 'linked';
   const disabled = !canEdit || saveMutation.isPending;
-  const selectedRate = rates.find((r) => r.id === form.rateId);
-  const preview = buildPricePreview(selectedRate);
   const unreserved = unreservedSpotsText(capacityTotal, form.reservableSpots);
   const uncoveredCategories = typesQuery.data
     ? categoriesWithoutCashType(form.categories, typesQuery.data)
@@ -353,6 +376,7 @@ export function ReservationSetupCard({ service }: ReservationSetupCardProps) {
   }
 
   function pill(key: ReservationRequirement) {
+    if (dirty) return <Badge>Sin guardar</Badge>;
     return missing.includes(key) ? (
       <Badge>Pendiente</Badge>
     ) : (
@@ -481,21 +505,21 @@ export function ReservationSetupCard({ service }: ReservationSetupCardProps) {
         )}
       </Block>
 
-      <div style={grid2}>
-        {/* 3. Plazas */}
-        <Block
-          id={SECTION_IDS.spots}
-          title="Plazas reservables"
-          pill={pill('spots')}
-        >
-          <div style={{ display: 'flex', alignItems: 'flex-end', gap: 10 }}>
-            <div style={{ width: 120 }}>
+      <Block
+        id={SECTION_IDS.spots}
+        title="Plazas reservables"
+        pill={pill('spots')}
+      >
+        <div className="reservation-capacity">
+          <div className="reservation-capacity-input">
+            <div style={{ width: 104 }}>
               <Input
                 id="reservation-spots"
                 aria-label="Plazas reservables"
                 type="number"
                 inputMode="numeric"
                 min={0}
+                max={capacityTotal}
                 value={form.reservableSpots}
                 onChange={(e) => setField('reservableSpots', e.target.value)}
                 error={errors.reservableSpots}
@@ -503,83 +527,162 @@ export function ReservationSetupCard({ service }: ReservationSetupCardProps) {
               />
             </div>
             {capacityTotal !== undefined && (
-              <span style={{ ...helpText, paddingBottom: 10 }}>
-                de {capacityTotal} plazas
-              </span>
+              <span style={helpText}>de {capacityTotal} plazas</span>
             )}
           </div>
           {unreserved && <p style={helpText}>{unreserved}</p>}
-        </Block>
+        </div>
+      </Block>
 
-        {/* 4. Vehículos */}
-        <Block
-          id={SECTION_IDS.vehicles}
-          title="Vehículos que pueden reservar desde la app"
-          pill={pill('vehicles')}
-        >
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-            {categoryOptions.map(({ code: id, label }) => {
-              const on = form.categories.includes(
-                id as ReservationVehicleCategory,
-              );
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  role="checkbox"
-                  aria-checked={on}
-                  data-testid={`reservation-category-${id}`}
-                  disabled={disabled}
-                  onClick={() =>
-                    setField(
-                      'categories',
-                      on
-                        ? form.categories.filter((k) => k !== id)
-                        : [
-                            ...form.categories,
-                            id as ReservationVehicleCategory,
-                          ],
-                    )
-                  }
-                  style={chipStyle(on, disabled)}
-                >
-                  {on ? '✓ ' : ''}
-                  {label}
-                </button>
-              );
-            })}
-          </div>
-          {categoryOptions.length === 0 && (
-            <p style={helpText}>Cargando categorías...</p>
-          )}
-          <p style={helpText}>Mismo precio para todos.</p>
+      <Block
+        id={SECTION_IDS.vehicles}
+        title="Vehículos y tarifas de reserva"
+        pill={pill(missing.includes('rate') ? 'rate' : 'vehicles')}
+      >
+        <div className="reservation-categories">
+          {categoryOptions.map(({ code, label }) => {
+            const category = code as ReservationVehicleCategory;
+            const enabled = form.categories.includes(category);
+            const selected = rates.find(
+              (r) => r.id === form.categoryRates[category] && r.isActive,
+            );
+            const invalid = enabled && !!errors.categoryRates && !selected;
+            return (
+              <div
+                key={category}
+                className="reservation-category-row"
+                data-enabled={enabled}
+                data-testid={`reservation-category-${category}`}
+              >
+                <div className="reservation-category-toggle">
+                  <Switch
+                    checked={enabled}
+                    disabled={disabled}
+                    aria-label={`Permitir reservas para ${label}`}
+                    onChange={(checked) =>
+                      setField(
+                        'categories',
+                        checked
+                          ? [...form.categories, category]
+                          : form.categories.filter((c) => c !== category),
+                      )
+                    }
+                  />
+                  <span>{label}</span>
+                </div>
+                {enabled ? (
+                  <>
+                    <div className="reservation-category-rate">
+                      <select
+                        aria-label={`Tarifa para ${label}`}
+                        id={`reservation-rate-${category}`}
+                        className="pk-input"
+                        aria-invalid={invalid}
+                        disabled={disabled}
+                        style={
+                          invalid
+                            ? { borderColor: 'var(--err-text, #b42318)' }
+                            : undefined
+                        }
+                        value={selected?.id ?? ''}
+                        onChange={(e) =>
+                          setField('categoryRates', {
+                            ...form.categoryRates,
+                            [category]: e.target.value,
+                          })
+                        }
+                      >
+                        <option value="">Elegí una tarifa activa</option>
+                        {rates
+                          .filter((r) => r.isActive)
+                          .map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {describeRate(r)}
+                            </option>
+                          ))}
+                      </select>
+                      {!selected && form.categoryRates[category] && (
+                        <p style={helpText}>
+                          Categoría pausada: la tarifa asignada no está
+                          disponible.
+                        </p>
+                      )}
+                      {invalid && (
+                        <p
+                          role="alert"
+                          style={{
+                            ...helpText,
+                            color: 'var(--err-text, #b42318)',
+                          }}
+                        >
+                          Elegí una tarifa activa.
+                        </p>
+                      )}
+                    </div>
+                    <div className="reservation-category-prices">
+                      {buildPricePreview(selected).map((row) => (
+                        <span key={row.label}>
+                          <span style={helpText}>
+                            {row.label === 'Fracción (5 min)' ? (
+                              <>
+                                Fracción
+                                <br />
+                                (5 min)
+                              </>
+                            ) : (
+                              row.label
+                            )}
+                          </span>
+                          <strong>
+                            {row.uncapped ? 'Sin tope' : formatArs(row.price)}
+                          </strong>
+                        </span>
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                  <span className="reservation-category-inactive">
+                    Sin reservas
+                  </span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        {categoryOptions.length === 0 && (
+          <p style={helpText}>Cargando categorías...</p>
+        )}
+        {rates.length === 0 && !ratesQuery.isLoading && (
           <p style={helpText}>
-            Esto es independiente de lo que acepta la caja: un vehículo puede
-            reservar desde la app aunque en la caja no esté aceptado (y al
-            revés).
+            No tenés tarifas activas.{' '}
+            <Link to="../../tarifas">Crear una tarifa</Link>
           </p>
-          {uncoveredCategories.length > 0 && (
-            <Alert
-              variant="warn"
-              title="La caja no acepta algunas de estas categorías"
-              description={
-                <>
-                  Ningún tipo aceptado en la caja es{' '}
-                  {uncoveredCategories
-                    .map((c) => categoryLabel(allCategories, c))
-                    .join(', ')}
-                  . Los conductores van a poder reservar, pero el operador no va
-                  a poder registrar su ingreso hasta que aceptes un tipo de esa
-                  categoría.{' '}
-                  <Link to="../../tipos-de-vehiculo">
-                    Administrar tipos de vehículo
-                  </Link>
-                </>
-              }
-            />
-          )}
-        </Block>
-      </div>
+        )}
+        <p style={helpText}>
+          Esto es independiente de lo que acepta la caja: un vehículo puede
+          reservar desde la app aunque en la caja no esté aceptado (y al revés).
+        </p>
+        {uncoveredCategories.length > 0 && (
+          <Alert
+            variant="warn"
+            title="La caja no acepta algunas de estas categorías"
+            description={
+              <>
+                Ningún tipo aceptado en la caja es{' '}
+                {uncoveredCategories
+                  .map((c) => categoryLabel(allCategories, c))
+                  .join(', ')}
+                . Los conductores van a poder reservar, pero el operador no va a
+                poder registrar su ingreso hasta que aceptes un tipo de esa
+                categoría.{' '}
+                <Link to="../../tipos-de-vehiculo">
+                  Administrar tipos de vehículo
+                </Link>
+              </>
+            }
+          />
+        )}
+      </Block>
 
       {/* 5. Horario */}
       <Block
@@ -632,69 +735,6 @@ export function ReservationSetupCard({ service }: ReservationSetupCardProps) {
             <Alert variant="err" title={hoursError} />
           </div>
         )}
-      </Block>
-
-      {/* 6. Precio */}
-      <Block
-        id={SECTION_IDS.rate}
-        title="Precio de la reserva"
-        pill={pill('rate')}
-      >
-        <div style={grid2}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <label htmlFor="reservation-rate" className="pk-label">
-              Tarifa
-            </label>
-            <select
-              id="reservation-rate"
-              className="pk-input"
-              value={form.rateId}
-              onChange={(e) => setField('rateId', e.target.value)}
-              disabled={disabled}
-            >
-              <option value="">Elegí una tarifa</option>
-              {rates.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {describeRate(r)}
-                </option>
-              ))}
-            </select>
-            {rates.length === 0 && !ratesQuery.isLoading && (
-              <p style={helpText}>
-                No tenés tarifas activas.{' '}
-                <Link to="../../tarifas">Crear una tarifa</Link>
-              </p>
-            )}
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <span className="pk-label">Así lo ve el conductor</span>
-            <div
-              data-testid="reservation-price-preview"
-              style={{
-                display: 'flex',
-                flexWrap: 'wrap',
-                gap: 14,
-                fontSize: 13,
-              }}
-            >
-              {preview.length === 0 ? (
-                <span style={helpText}>
-                  Elegí una tarifa para ver los precios.
-                </span>
-              ) : (
-                preview.map((row) => (
-                  <span key={row.minutes}>
-                    {row.label} <strong>{formatArs(row.price)}</strong>
-                  </span>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
-        <p style={helpText}>
-          Primera hora completa y después por fracción de 5 min. No hay recargos
-          por tipo de vehículo.
-        </p>
       </Block>
 
       {/* 7. Reglas: oraciones con los valores editables adentro. */}
@@ -1165,16 +1205,3 @@ const grid2: CSSProperties = {
   gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
   gap: 12,
 };
-function chipStyle(on: boolean, disabled: boolean): CSSProperties {
-  return {
-    padding: '6px 14px',
-    borderRadius: 999,
-    fontSize: 13,
-    fontWeight: 500,
-    cursor: disabled ? 'not-allowed' : 'pointer',
-    opacity: disabled ? 0.6 : 1,
-    border: `1px solid ${on ? 'var(--brand)' : 'var(--border)'}`,
-    background: on ? 'var(--brand-soft, #eef4ff)' : '#fff',
-    color: on ? 'var(--brand)' : 'var(--text-2)',
-  };
-}
