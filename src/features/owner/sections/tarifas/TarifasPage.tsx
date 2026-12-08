@@ -418,14 +418,14 @@ export function TarifasPage() {
         deactivate: {
           title: `Desactivar "${confirmAction.rate.name}"`,
           message:
-            'La tarifa quedará oculta de la operación activa. Podés volver a activarla desde la tabla.',
+            'La tarifa quedará oculta de la operación activa. Si se usa para reservas, se pausarán las categorías asociadas. Las reservas existentes conservarán sus precios. Podés volver a activarla desde la tabla.',
           confirmLabel: 'Desactivar',
           destructive: false,
         },
         delete: {
           title: `Eliminar "${confirmAction.rate.name}"`,
           message:
-            'Esta acción es permanente e irreversible. La tarifa será eliminada definitivamente.',
+            'Esta acción es permanente e irreversible. Si la tarifa se usa para reservas, se pausarán las categorías asociadas hasta que les asignes otra tarifa. Las reservas existentes conservarán sus precios.',
           confirmLabel: 'Eliminar',
           destructive: true,
         },

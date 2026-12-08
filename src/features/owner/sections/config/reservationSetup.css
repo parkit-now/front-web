@@ -1,0 +1,117 @@
+.reservation-capacity,
+.reservation-capacity-input {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.reservation-capacity {
+  gap: 12px 24px;
+}
+
+.reservation-categories {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.reservation-category-row {
+  display: grid;
+  grid-template-columns: 180px minmax(180px, 1fr) 370px;
+  align-items: center;
+  gap: 12px 20px;
+  padding: 14px 0;
+}
+
+.reservation-category-row + .reservation-category-row {
+  border-top: 1px solid var(--border-soft);
+}
+
+.reservation-category-toggle {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.reservation-category-toggle .pk-switch {
+  flex-shrink: 0;
+}
+
+.reservation-category-rate {
+  min-width: 0;
+}
+
+.reservation-category-rate .pk-input {
+  width: 100%;
+  min-width: 0;
+}
+
+.reservation-category-prices {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px 16px;
+}
+
+.reservation-category-prices > span {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+}
+
+.reservation-category-prices > span > span {
+  min-height: 28px;
+  line-height: 14px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.reservation-category-prices strong {
+  white-space: nowrap;
+}
+
+.reservation-category-inactive {
+  grid-column: 2 / -1;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+@media (max-width: 1100px) {
+  .reservation-category-row {
+    grid-template-columns: 170px minmax(0, 1fr);
+  }
+
+  .reservation-category-prices {
+    grid-column: 2;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .reservation-category-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .reservation-category-prices {
+    grid-column: 1;
+  }
+
+  .reservation-category-inactive {
+    grid-column: 1;
+  }
+
+  .reservation-category-row[data-enabled='false'] {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .reservation-category-row[data-enabled='false']
+    .reservation-category-inactive {
+    grid-column: 2;
+  }
+}
