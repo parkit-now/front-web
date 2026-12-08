@@ -10,6 +10,7 @@ import { Button } from '../../../../shared/components/ui/Button';
 import { AddressPicker } from '../../../../shared/components/AddressPicker/AddressPicker';
 import {
   addressFromLocation,
+  missingAddressFields,
   toUpdateAddressDto,
   type AddressFormValue,
 } from '../../../../shared/components/AddressPicker/addressUtils';
@@ -69,6 +70,7 @@ export function ConfigPerfil() {
   });
 
   const [form, setForm] = useState<PerfilForm | null>(null);
+  const [addressValidationShown, setAddressValidationShown] = useState(false);
   const [phoneError, setPhoneError] = useState<string | null>(null);
   const [capacityError, setCapacityError] = useState<string | undefined>(
     undefined,
@@ -76,7 +78,10 @@ export function ConfigPerfil() {
 
   // Sync the editable form whenever the active lot's profile (re)loads.
   useEffect(() => {
-    if (profile) setForm(toForm(profile));
+    if (profile) {
+      setForm(toForm(profile));
+      setAddressValidationShown(false);
+    }
   }, [profile]);
 
   const mutation = useMutation({
@@ -121,6 +126,22 @@ export function ConfigPerfil() {
 
   function handleSave() {
     if (!form) return;
+
+    setAddressValidationShown(true);
+    const missing = missingAddressFields(form.address);
+    if (missing.length > 0) {
+      const labels = {
+        streetName: 'calle',
+        streetNumber: 'altura',
+        stateName: 'provincia',
+        cityName: 'localidad',
+      };
+      showToast({
+        message: `Completá el domicilio: falta ${missing.map((field) => labels[field as keyof typeof labels]).join(', ')}.`,
+        kind: 'error',
+      });
+      return;
+    }
 
     // El teléfono se valida sólo si la persona lo cambió: igual que el
     // backend, que acepta el valor viejo (no E.164) mientras no se toque.
@@ -281,6 +302,10 @@ export function ConfigPerfil() {
         </h3>
         <AddressPicker
           value={form.address}
+          required
+          invalidFields={
+            addressValidationShown ? missingAddressFields(form.address) : []
+          }
           disabled={busy}
           onChange={(address) => setField('address', address)}
         />

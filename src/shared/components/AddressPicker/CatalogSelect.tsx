@@ -12,6 +12,7 @@ interface Props {
   disabled?: boolean;
   readOnly?: boolean;
   required?: boolean;
+  error?: string;
   /** Por qué está deshabilitado, cuando el motivo no es obvio. */
   hint?: string;
   'data-testid'?: string;
@@ -63,6 +64,7 @@ export function CatalogSelect({
   disabled = false,
   readOnly = false,
   required = false,
+  error,
   hint,
   'data-testid': testId,
 }: Props) {
@@ -97,11 +99,12 @@ export function CatalogSelect({
         disabled={disabled || readOnly}
         required={required}
         aria-required={required ? true : undefined}
-        aria-invalid={unknown ? true : undefined}
+        aria-invalid={error || unknown ? true : undefined}
+        aria-describedby={error ? `${id}-error` : undefined}
         style={
           readOnly
             ? { background: 'var(--surface-2, #f2f5fa)' }
-            : unknown
+            : error || unknown
               ? { borderColor: 'var(--err-text, #b42318)' }
               : undefined
         }
@@ -133,6 +136,15 @@ export function CatalogSelect({
         >
           Mercado Pago no conoce “{current}”. Elegí una opción de la lista para
           poder cobrar con Mercado Pago.
+        </span>
+      ) : null}
+      {error ? (
+        <span
+          id={`${id}-error`}
+          role="alert"
+          style={{ fontSize: 12, color: 'var(--err-text, #b42318)' }}
+        >
+          {error}
         </span>
       ) : null}
       {hint ? (

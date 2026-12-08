@@ -98,6 +98,70 @@ describe('ConfigPerfil', () => {
     expect(field('Capacidad total (plazas)').value).toBe('40');
   });
 
+  it.each([
+    ['streetName', 'calle'],
+    ['streetNumber', 'altura'],
+    ['stateName', 'provincia'],
+    ['cityName', 'localidad'],
+  ] as const)(
+    'marca %s faltante y evita guardar el domicilio incompleto',
+    async (key, label) => {
+      const current = profile();
+      entities.getEntityProfile.mockResolvedValue(
+        profile({
+          location: {
+            ...current.location,
+            [key]: '',
+            geocodingSource: 'manual',
+          },
+        }),
+      );
+      await mount(<ConfigPerfil />);
+      const input = document.querySelector<HTMLElement>(
+        `[data-testid="address-field-${key}"]`,
+      )!;
+      expect(input.getAttribute('aria-invalid')).not.toBe('true');
+      await click('Guardar cambios');
+      expect(entities.updateEntityProfile).not.toHaveBeenCalled();
+      expect(input.getAttribute('aria-invalid')).toBe('true');
+      expect(document.querySelector('.toast-error')?.textContent).toContain(
+        label,
+      );
+      expect(input.getAttribute('aria-describedby')).toBeTruthy();
+    },
+  );
+
+  it('quita el error al completar la localidad y permite guardar manualmente', async () => {
+    const current = profile();
+    entities.getEntityProfile.mockResolvedValue(
+      profile({
+        location: {
+          ...current.location,
+          cityName: '',
+          geocodingSource: 'manual',
+        },
+      }),
+    );
+    await mount(<ConfigPerfil />);
+    await click('Guardar cambios');
+    const city = document.querySelector<HTMLSelectElement>(
+      '[data-testid="address-field-cityName"]',
+    )!;
+    expect(city.getAttribute('aria-invalid')).toBe('true');
+    await change(city, 'San Telmo');
+    expect(city.getAttribute('aria-invalid')).not.toBe('true');
+    await click('Guardar cambios');
+    expect(entities.updateEntityProfile).toHaveBeenCalledWith(
+      'tenant',
+      expect.objectContaining({
+        location: expect.objectContaining({
+          cityName: 'San Telmo',
+          geocodingSource: 'manual',
+        }) as unknown,
+      }),
+    );
+  });
+
   it('guarda los cambios', async () => {
     await mount(<ConfigPerfil />);
 
