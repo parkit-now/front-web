@@ -4,31 +4,10 @@
   column-gap: 20px;
   row-gap: 22px;
 }
-.client-plate-field {
-  grid-column: 1 / -1;
-  display: grid;
-  justify-items: start;
-  gap: 10px;
-}
-.client-plate-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-}
-.client-plate-row .pk-input {
-  min-width: 0;
-  flex: 1;
-}
 .client-actions {
   display: flex;
   align-items: center;
   gap: 4px;
-}
-.client-plates {
-  max-width: 220px;
-  display: inline-block;
-  overflow-wrap: anywhere;
 }
 @media (max-width: 560px) {
   .client-form {
@@ -67,4 +46,51 @@
   display: inline-grid;
   place-items: center;
   cursor: pointer;
+}
+
+/* Una línea por cliente de la patente, alineadas entre columnas. */
+.client-stack {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.client-stack > span {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-height: 20px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.client-stack__cuit {
+  font-size: 12px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Diálogo de una patente con sus clientes. */
+.client-plate-hint {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--text-3);
+}
+.plate-client-list {
+  display: grid;
+  gap: 14px;
+  margin: 18px 0 14px;
+  padding: 0;
+  list-style: none;
+}
+.plate-client-card {
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--brand-soft);
+}
+.plate-client-card__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
 }

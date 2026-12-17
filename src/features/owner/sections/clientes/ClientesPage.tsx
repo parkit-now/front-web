@@ -1,5 +1,5 @@
-import { useCallback, useMemo, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useMemo, useState, type ReactNode } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Pencil, Plus, Trash2, X } from 'lucide-react';
 import { createVehicleSearchModes, DataTable } from '../../../data-table';
@@ -19,44 +19,78 @@ import {
   listClients,
   updateClient,
   type Client,
-  type UpdateClient,
 } from '../../services/clients';
 import { lookupTaxpayer } from '../../services/invoices';
-import { isValidArcaCuit } from '../integraciones/arca/cuit';
+import { formatCuit } from '../operacion/invoiceUtils';
+import { normalizeArcaCuit } from '../integraciones/arca/cuit';
+import {
+  clientWithCuit,
+  draftFromClient,
+  emptyDraft,
+  planPlateSave,
+  validatePlateForm,
+  type PlateClientDraft,
+  type PlateSaveOp,
+} from './plateClientForm';
+import {
+  clientsForPlate,
+  groupClientsByPlate,
+  type PlateClientGroup,
+} from './plateClients';
 import './clientes.css';
 
-type Form = {
-  plates: string[];
-  cuit: string;
-  name: string;
-  nameAutomatic: boolean;
-  email: string;
-  phone: string;
-};
-const SEARCH_MODES = createVehicleSearchModes<Client>({
-  plate: (row) => row.plates,
+const SEARCH_MODES = createVehicleSearchModes<PlateClientGroup>({
+  plate: (row) => row.plate,
   fields: [
-    { id: 'name', label: 'Nombre', searchableKeys: ['name'] },
-    { id: 'cuit', label: 'CUIT', searchableKeys: ['cuit'] },
-    { id: 'email', label: 'Email', searchableKeys: ['email'] },
-    { id: 'phone', label: 'Teléfono', searchableKeys: ['phone'] },
+    { id: 'name', label: 'Nombre', searchableKeys: ['names'] },
+    { id: 'cuit', label: 'CUIT', searchableKeys: ['cuits'] },
+    { id: 'email', label: 'Email', searchableKeys: ['emails'] },
+    { id: 'phone', label: 'Teléfono', searchableKeys: ['phones'] },
   ],
 });
-const blank: Form = {
-  plates: [''],
-  cuit: '',
-  name: '',
-  nameAutomatic: false,
-  email: '',
-  phone: '',
-};
+const FIELD_LABELS = {
+  cuit: 'CUIT',
+  name: 'Nombre',
+  email: 'Email',
+  phone: 'Teléfono',
+} as const;
 const normalizePlate = (value: string) =>
   value.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
 const dateLabel = (value: string) =>
-  new Intl.DateTimeFormat('es-AR', {
-    dateStyle: 'short',
-    timeStyle: 'short',
-  }).format(new Date(value));
+  value
+    ? new Intl.DateTimeFormat('es-AR', {
+        dateStyle: 'short',
+        timeStyle: 'short',
+      }).format(new Date(value))
+    : '—';
+
+/** Una línea por cliente de la patente, alineadas entre columnas. */
+function Stack({
+  clients,
+  value,
+}: {
+  clients: readonly Client[];
+  value: (client: Client) => ReactNode;
+}) {
+  return (
+    <div className="client-stack">
+      {clients.map((client) => (
+        <span key={client.id}>{value(client) || '—'}</span>
+      ))}
+    </div>
+  );
+}
+
+async function runOps(tenantId: string, ops: readonly PlateSaveOp[]) {
+  // De a una: cada mutación lleva su propia versión (control de concurrencia).
+  for (const op of ops) {
+    if (op.kind === 'create')
+      await createClient(tenantId, { ...op.body, id: generateUuidV7() });
+    else if (op.kind === 'update')
+      await updateClient(tenantId, op.row, op.body);
+    else await deleteClient(tenantId, op.row);
+  }
+}
 
 export function ClientesPage() {
   const { sucursalId, sucursal } = useSucursal();
@@ -64,151 +98,168 @@ export function ClientesPage() {
   return <ClientesTenantPage key={sucursalId} tenantId={sucursalId} />;
 }
 
+/**
+ * Clientes: una fila por patente con sus clientes. Una patente puede tener
+ * varios (un auto compartido), cada uno con su CUIT, nombre y contacto.
+ * Facturar a un CUIT nuevo lo agrega solo; acá el dueño los edita, agrega o
+ * quita. Gemelo de `PlateClientsPanel.tsx` del desktop.
+ */
 function ClientesTenantPage({ tenantId }: { tenantId: string }) {
   const userId = useCurrentUserId();
   const { showToast } = useToast();
   const queryClient = useQueryClient();
   const queryKey = useMemo(() => ['clients', tenantId], [tenantId]);
   const list = useQuery({ queryKey, queryFn: () => listClients(tenantId) });
-  const [open, setOpen] = useState(false);
-  const [editing, setEditing] = useState<Client | null>(null);
-  const [form, setForm] = useState<Form>(blank);
-  const [error, setError] = useState<string | null>(null);
-  const [moving, setMoving] = useState<string[] | null>(null);
-  const [deleting, setDeleting] = useState<Client | null>(null);
+  const clients = useMemo(
+    () => (list.data ?? []).filter((client) => !client.deletedAt),
+    [list.data],
+  );
+  const groups = useMemo(() => groupClientsByPlate(clients), [clients]);
 
-  const mutation = useMutation({
-    mutationFn: ({
-      row,
-      body,
-      remove,
-    }: {
-      row?: Client;
-      body?: UpdateClient;
-      remove?: boolean;
-    }) => {
-      if (remove && row) return deleteClient(tenantId, row);
-      if (row) return updateClient(tenantId, row, body ?? {});
-      return createClient(tenantId, {
-        ...body,
-        id: generateUuidV7(),
-        plates: body!.plates!,
-      });
-    },
-    onSuccess: () => {
-      setOpen(false);
-      setMoving(null);
-      setDeleting(null);
-      void queryClient.invalidateQueries({ queryKey });
-    },
-    onError: (caught) => {
-      showToast({ message: translateApiError(caught), kind: 'error' });
-      void queryClient.invalidateQueries({ queryKey });
-    },
-  });
-  const busy = mutation.isPending;
-  const begin = useCallback((row?: Client) => {
-    setEditing(row ?? null);
-    setForm(
-      row
-        ? {
-            plates: row.plates,
-            cuit: row.cuit ?? '',
-            name: row.name ?? '',
-            nameAutomatic: false,
-            email: row.email ?? '',
-            phone: row.phone ?? '',
-          }
-        : blank,
+  const [open, setOpen] = useState(false);
+  /** La patente que se edita; `null` al agregar una. */
+  const [editing, setEditing] = useState<string | null>(null);
+  const [plate, setPlate] = useState('');
+  const [drafts, setDrafts] = useState<PlateClientDraft[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [deleting, setDeleting] = useState<PlateClientGroup | null>(null);
+
+  const begin = useCallback((group?: PlateClientGroup) => {
+    setEditing(group?.plate ?? null);
+    setPlate(group?.plate ?? '');
+    setDrafts(
+      group
+        ? group.clients.map((client) => draftFromClient(client))
+        : [emptyDraft()],
     );
     setError(null);
     setOpen(true);
   }, []);
-  const submit = (movePlates = false) => {
-    const plates = form.plates.map(normalizePlate).filter(Boolean);
-    if (
-      !plates.length ||
-      plates.some((plate) => !/^[A-Z0-9]{1,20}$/.test(plate)) ||
-      new Set(plates).size !== plates.length
-    ) {
-      setError('Ingresá una o más patentes válidas, sin repetir.');
+
+  const updateDraft = (key: string, patch: Partial<PlateClientDraft>) =>
+    setDrafts((current) =>
+      current.map((draft) =>
+        draft.key === key ? { ...draft, ...patch } : draft,
+      ),
+    );
+
+  /**
+   * Al salir del CUIT: si ya es cliente (de otra patente) se usa esa ficha; si
+   * no, se busca el nombre en ARCA.
+   */
+  const resolveCuit = (draft: PlateClientDraft) => {
+    const cuit = normalizeArcaCuit(draft.cuit);
+    if (cuit.length !== 11) return;
+    const existing = clientWithCuit(clients, cuit);
+    if (existing && !draft.clientId) {
+      updateDraft(draft.key, {
+        clientId: existing.id,
+        name: draft.name || existing.name || '',
+        email: draft.email || existing.email || '',
+        phone: draft.phone || existing.phone || '',
+      });
       return;
     }
-    const cuit = form.cuit.replace(/\D/g, '');
-    if (cuit && !isValidArcaCuit(cuit)) {
-      setError('Ingresá un CUIT válido.');
-      return;
+    if (draft.name.trim()) return;
+    void lookupTaxpayer(tenantId, cuit)
+      .then((result) => {
+        if (!result.identified || !result.razonSocial) return;
+        setDrafts((current) =>
+          current.map((item) =>
+            item.key === draft.key &&
+            !item.name.trim() &&
+            normalizeArcaCuit(item.cuit) === cuit
+              ? { ...item, name: result.razonSocial ?? '', nameAutomatic: true }
+              : item,
+          ),
+        );
+      })
+      .catch(() => undefined);
+  };
+
+  const execute = async (ops: readonly PlateSaveOp[]) => {
+    setBusy(true);
+    try {
+      await runOps(tenantId, ops);
+      return true;
+    } catch (caught) {
+      showToast({ message: translateApiError(caught), kind: 'error' });
+      return false;
+    } finally {
+      setBusy(false);
+      // También tras un error: puede haber quedado aplicada una parte.
+      void queryClient.invalidateQueries({ queryKey });
     }
-    if (
-      form.email.trim() &&
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())
-    ) {
-      setError('Ingresá un email válido.');
-      return;
-    }
-    const occupied =
-      list.data
-        ?.filter(
-          (row) =>
-            row.id !== editing?.id &&
-            row.plates.some((plate) => plates.includes(plate)),
-        )
-        .flatMap((row) =>
-          row.plates.filter((plate) => plates.includes(plate)),
-        ) ?? [];
-    if (occupied.length && !movePlates) {
-      setMoving(occupied);
+  };
+
+  const save = async () => {
+    if (busy) return;
+    const problem = validatePlateForm(plate, drafts);
+    if (problem) {
+      setError(problem);
       return;
     }
     setError(null);
-    mutation.mutate({
-      row: editing ?? undefined,
-      body: {
-        plates,
-        cuit: cuit || null,
-        name: form.name.trim() || null,
-        nameIsAutomatic: form.nameAutomatic,
-        email: form.email.trim() || null,
-        phone: form.phone.trim() || null,
-        movePlates,
-      },
+    const ops = planPlateSave({
+      plate: normalizePlate(plate),
+      drafts,
+      original: editing ? clientsForPlate(clients, editing) : [],
+      clients,
     });
+    if (await execute(ops)) setOpen(false);
   };
 
-  const columns = useMemo<ColumnDef<Client>[]>(
+  const columns = useMemo<ColumnDef<PlateClientGroup>[]>(
     () => [
       {
-        accessorKey: 'name',
-        header: 'Nombre',
-        cell: ({ row }) => row.original.name || '—',
+        accessorKey: 'plate',
+        header: 'Patente',
+        size: 150,
+        cell: ({ row }) => <PlateCell plate={row.original.plate} />,
       },
       {
-        id: 'plates',
-        accessorFn: (row) => row.plates.join(', '),
-        header: 'Patentes',
-        size: 230,
+        id: 'names',
+        accessorKey: 'names',
+        header: 'Clientes',
+        size: 260,
         cell: ({ row }) => (
-          <span className="dt-plate-list">
-            {row.original.plates.map((plate) => (
-              <PlateCell key={plate} plate={plate} />
-            ))}
-          </span>
+          <Stack
+            clients={row.original.clients}
+            value={(client) => (
+              <>
+                {client.name || 'Sin nombre'}
+                {client.cuit ? (
+                  <span className="client-stack__cuit">
+                    {formatCuit(client.cuit)}
+                  </span>
+                ) : null}
+              </>
+            )}
+          />
         ),
       },
       {
-        accessorKey: 'cuit',
-        header: 'CUIT',
-        cell: ({ row }) => row.original.cuit || '—',
-      },
-      {
-        accessorKey: 'email',
+        id: 'emails',
+        accessorKey: 'emails',
         header: 'Email',
-        cell: ({ row }) => row.original.email || '—',
+        cell: ({ row }) => (
+          <Stack
+            clients={row.original.clients}
+            value={(client) => client.email}
+          />
+        ),
       },
       {
-        accessorKey: 'phone',
+        id: 'phones',
+        accessorKey: 'phones',
         header: 'Teléfono',
-        cell: ({ row }) => row.original.phone || '—',
+        cell: ({ row }) => (
+          <Stack
+            clients={row.original.clients}
+            value={(client) => client.phone}
+          />
+        ),
       },
       {
         accessorKey: 'updatedAt',
@@ -226,16 +277,16 @@ function ClientesTenantPage({ tenantId }: { tenantId: string }) {
               size="sm"
               variant="ghost"
               icon={<Pencil size={16} />}
-              title="Editar cliente"
-              aria-label={`Editar ${row.original.name || row.original.plates.join(', ')}`}
+              title="Editar clientes de la patente"
+              aria-label={`Editar clientes de ${row.original.plate}`}
               onClick={() => begin(row.original)}
             />
             <Button
               size="sm"
               variant="ghost"
               icon={<Trash2 size={16} />}
-              title="Eliminar cliente"
-              aria-label={`Eliminar ${row.original.name || row.original.plates.join(', ')}`}
+              title="Quitar la patente de sus clientes"
+              aria-label={`Quitar ${row.original.plate} de sus clientes`}
               onClick={() => setDeleting(row.original)}
             />
           </div>
@@ -245,10 +296,22 @@ function ClientesTenantPage({ tenantId }: { tenantId: string }) {
     [begin],
   );
 
+  const sharedNotice = (draft: PlateClientDraft): string | null => {
+    if (!draft.clientId) return null;
+    const client = clients.find((row) => row.id === draft.clientId);
+    const others =
+      client?.plates.filter(
+        (item) => item !== normalizePlate(plate) && item !== editing,
+      ) ?? [];
+    return others.length
+      ? `También es cliente de ${others.join(', ')}: sus datos se comparten.`
+      : null;
+  };
+
   return (
     <>
       <DataTable
-        data={list.data ?? []}
+        data={groups}
         columns={columns}
         title="Clientes"
         isLoading={list.isLoading}
@@ -257,18 +320,11 @@ function ClientesTenantPage({ tenantId }: { tenantId: string }) {
             ? 'No pudimos cargar los clientes.'
             : 'No hay clientes registrados.'
         }
-        searchPlaceholder="Buscar por nombre, patente, CUIT o contacto..."
-        searchableKeys={['name', 'plates', 'cuit', 'email', 'phone']}
+        searchPlaceholder="Buscar por patente, nombre, CUIT o contacto..."
+        searchableKeys={['plate', 'names', 'cuits', 'emails', 'phones']}
         searchModes={SEARCH_MODES}
-        filterableColumns={[
-          'name',
-          'plates',
-          'cuit',
-          'email',
-          'phone',
-          'updatedAt',
-        ]}
-        getRowId={(row) => row.id}
+        filterableColumns={['plate', 'names', 'emails', 'phones', 'updatedAt']}
+        getRowId={(row) => row.plate}
         initialPageSize={10}
         templateScope={
           userId ? { tenantId, userId, tableKey: 'clients' } : undefined
@@ -277,122 +333,114 @@ function ClientesTenantPage({ tenantId }: { tenantId: string }) {
         refreshDisabled={list.isFetching || busy}
         headerAction={
           <Button size="sm" icon={<Plus size={17} />} onClick={() => begin()}>
-            Agregar cliente
+            Agregar patente
           </Button>
         }
       />
       <Modal
-        open={open && !moving}
-        title={editing ? 'Editar cliente' : 'Agregar cliente'}
+        open={open}
+        title={editing ? `Patente ${editing}` : 'Agregar patente'}
         width={680}
         bodyStyle={{ padding: '24px 28px' }}
         onClose={() => {
           if (!busy) setOpen(false);
         }}
         footer={
-          <Button loading={busy} onClick={() => submit()}>
+          <Button loading={busy} onClick={() => void save()}>
             Guardar
           </Button>
         }
       >
         <form
-          className="client-form"
           onSubmit={(event) => {
             event.preventDefault();
-            submit();
+            void save();
           }}
         >
-          <div className="client-plate-field">
-            <label className="pk-label">Patentes</label>
-            {form.plates.map((plate, index) => (
-              <div className="client-plate-row" key={index}>
-                <input
-                  className="pk-input"
-                  aria-label={`Patente ${index + 1}`}
-                  value={plate}
-                  autoFocus={index === 0}
-                  maxLength={30}
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      plates: current.plates.map((item, i) =>
-                        i === index ? event.target.value : item,
+          <Input
+            id="plate-clients-plate"
+            label="Patente"
+            value={plate}
+            maxLength={30}
+            readOnly={Boolean(editing)}
+            autoFocus={!editing}
+            autoComplete="off"
+            onChange={(event) => setPlate(event.target.value.toUpperCase())}
+          />
+          <p className="client-plate-hint">
+            Un auto compartido puede tener varios clientes. Se factura por
+            defecto al último CUIT facturado; al facturar a uno nuevo, se agrega
+            solo.
+          </p>
+          <ol className="plate-client-list">
+            {drafts.map((draft, index) => {
+              const notice = sharedNotice(draft);
+              return (
+                <li key={draft.key} className="plate-client-card">
+                  <div className="plate-client-card__header">
+                    <span className="pk-label">Cliente {index + 1}</span>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      icon={<X size={16} />}
+                      title="Quitar cliente de la patente"
+                      aria-label={`Quitar cliente ${index + 1}`}
+                      disabled={busy}
+                      onClick={() =>
+                        setDrafts((current) =>
+                          current.filter((item) => item.key !== draft.key),
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="client-form">
+                    {(['cuit', 'name', 'email', 'phone'] as const).map(
+                      (key) => (
+                        <Input
+                          key={key}
+                          id={`plate-client-${draft.key}-${key}`}
+                          label={FIELD_LABELS[key]}
+                          type={
+                            key === 'email'
+                              ? 'email'
+                              : key === 'phone'
+                                ? 'tel'
+                                : 'text'
+                          }
+                          inputMode={key === 'cuit' ? 'numeric' : undefined}
+                          autoComplete="off"
+                          value={draft[key]}
+                          onChange={(event) =>
+                            updateDraft(draft.key, {
+                              [key]: event.target.value,
+                              ...(key === 'name' && { nameAutomatic: false }),
+                            })
+                          }
+                          onBlur={
+                            key === 'cuit'
+                              ? () => resolveCuit(draft)
+                              : undefined
+                          }
+                        />
                       ),
-                    }))
-                  }
-                />
-                {form.plates.length > 1 && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    icon={<X size={16} />}
-                    title="Quitar patente"
-                    aria-label={`Quitar patente ${index + 1}`}
-                    onClick={() =>
-                      setForm((current) => ({
-                        ...current,
-                        plates: current.plates.filter((_, i) => i !== index),
-                      }))
-                    }
-                  />
-                )}
-              </div>
-            ))}
-            <Button
-              size="sm"
-              variant="secondary"
-              icon={<Plus size={16} />}
-              onClick={() =>
-                setForm((current) => ({
-                  ...current,
-                  plates: [...current.plates, ''],
-                }))
-              }
-            >
-              Agregar patente
-            </Button>
-          </div>
-          {(['cuit', 'name', 'email', 'phone'] as const).map((key) => (
-            <Input
-              key={key}
-              id={`client-${key}`}
-              type={
-                key === 'email' ? 'email' : key === 'phone' ? 'tel' : 'text'
-              }
-              label={`${{ cuit: 'CUIT', name: 'Nombre', email: 'Email', phone: 'Teléfono' }[key]} (opcional)`}
-              value={form[key]}
-              onChange={(event) =>
-                setForm((current) => ({
-                  ...current,
-                  [key]: event.target.value,
-                  ...(key === 'name' && { nameAutomatic: false }),
-                }))
-              }
-              onBlur={
-                key === 'cuit'
-                  ? () => {
-                      const cuit = form.cuit.replace(/\D/g, '');
-                      if (cuit.length === 11 && !form.name.trim())
-                        void lookupTaxpayer(tenantId, cuit)
-                          .then((result) => {
-                            if (result.identified && result.razonSocial)
-                              setForm((current) =>
-                                current.name.trim() ||
-                                current.cuit.replace(/\D/g, '') !== cuit
-                                  ? current
-                                  : {
-                                      ...current,
-                                      name: result.razonSocial ?? '',
-                                      nameAutomatic: true,
-                                    },
-                              );
-                          })
-                          .catch(() => undefined);
-                    }
-                  : undefined
-              }
-            />
-          ))}
+                    )}
+                  </div>
+                  {notice ? (
+                    <p className="client-plate-hint">{notice}</p>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ol>
+          <Button
+            size="sm"
+            variant="secondary"
+            icon={<Plus size={16} />}
+            disabled={busy}
+            onClick={() => setDrafts((current) => [...current, emptyDraft()])}
+          >
+            Agregar CUIT
+          </Button>
           {error && (
             <p className="field-error" role="alert">
               {error}
@@ -402,24 +450,25 @@ function ClientesTenantPage({ tenantId }: { tenantId: string }) {
         </form>
       </Modal>
       <ConfirmDialog
-        open={Boolean(moving)}
-        title="Mover patente"
-        message={`Las patentes ${moving?.join(', ') ?? ''} ya pertenecen a otro cliente. ¿Moverlas a esta ficha?`}
-        confirmLabel="Mover y guardar"
-        loading={busy}
-        onClose={() => setMoving(null)}
-        onConfirm={() => submit(true)}
-      />
-      <ConfirmDialog
         open={Boolean(deleting)}
-        title="Eliminar cliente"
-        message={`¿Eliminar ${deleting?.name || deleting?.plates.join(', ') || 'este cliente'}? Sus contactos no aparecerán al facturar.`}
-        confirmLabel="Eliminar"
+        title="Quitar patente"
+        message={`¿Quitar ${deleting?.plate ?? 'la patente'} de sus ${deleting?.clients.length ?? 0} cliente(s)? Los que no tengan otra patente se eliminan y sus contactos no aparecerán al facturar.`}
+        confirmLabel="Quitar"
         destructive
         loading={busy}
         onClose={() => setDeleting(null)}
         onConfirm={() => {
-          if (deleting) mutation.mutate({ row: deleting, remove: true });
+          if (!deleting) return;
+          void execute(
+            planPlateSave({
+              plate: deleting.plate,
+              drafts: [],
+              original: deleting.clients,
+              clients,
+            }),
+          ).then((done) => {
+            if (done) setDeleting(null);
+          });
         }}
       />
     </>
