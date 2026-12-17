@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { translateApiError } from '../../../../lib/api/translate';
 import {
   getInvoiceReceiverSuggestion,
@@ -8,7 +8,10 @@ import {
 } from '../../services/invoices';
 import { isValidArcaCuit, normalizeArcaCuit } from '../integraciones/arca/cuit';
 import { listClients } from '../../services/clients';
-import { clientForInvoice } from '../clientes/ClientContact';
+import {
+  clientsForPlate,
+  defaultInvoiceReceiver,
+} from '../clientes/plateClients';
 import { listEntries } from '../../services/operations';
 import { listInvoices } from '../../services/invoices';
 import {
@@ -119,14 +122,27 @@ export function useInvoiceReceiver(input: {
     enabled: Boolean(tenantId && suggestionEnabled),
     staleTime: 60_000,
   });
-  const matchedClient = clientsQuery.data
-    ? clientForInvoice(clientsQuery.data, plate)
-    : null;
+  // Por defecto, el último CUIT facturado de la patente (un auto compartido
+  // tiene varios); sin clientes, decide el historial de facturas.
+  const plateDefault = useMemo(
+    () =>
+      clientsQuery.data
+        ? defaultInvoiceReceiver(clientsQuery.data, plate)
+        : null,
+    [clientsQuery.data, plate],
+  );
+  const plateClients = useMemo(
+    () =>
+      plate && clientsQuery.data
+        ? clientsForPlate(clientsQuery.data, plate)
+        : [],
+    [clientsQuery.data, plate],
+  );
   const historyEnabled =
     suggestionEnabled &&
     Boolean(plate) &&
     !clientsQuery.isPending &&
-    !matchedClient;
+    plateDefault?.kind === 'unknown';
   const entriesQuery = useQuery({
     queryKey: ['owner-operations', tenantId, 'entries'],
     queryFn: () => listEntries(tenantId),
@@ -148,10 +164,16 @@ export function useInvoiceReceiver(input: {
       sourceRef.current
     )
       return;
-    if (matchedClient) {
-      if (!matchedClient.cuit || !isValidArcaCuit(matchedClient.cuit)) return;
+    if (plateDefault?.kind === 'client' && plateDefault.client.cuit) {
       setChoiceState('cuit');
-      setCuit(matchedClient.cuit);
+      setCuit(plateDefault.client.cuit);
+      setTouched(false);
+      return;
+    }
+    // Clientes sin CUIT: el dueño lo dejó vacío a propósito.
+    if (plateDefault?.kind === 'final') {
+      setChoiceState('final');
+      setCuit('');
       setTouched(false);
       return;
     }
@@ -185,7 +207,7 @@ export function useInvoiceReceiver(input: {
   }, [
     suggestionEnabled,
     clientsQuery.isPending,
-    matchedClient,
+    plateDefault,
     entriesQuery.data,
     invoicesQuery.data,
     plate,
@@ -264,6 +286,8 @@ export function useInvoiceReceiver(input: {
     source,
     resolvingSuggestion,
     suggestions: suggestionsQuery.data ?? [],
+    /** Los clientes de la patente, el último facturado primero. */
+    plateClients,
     /**
      * El error aparece al salir del campo o con los 11 dígitos, nunca con el
      * campo vacío: ahí alcanza con la ayuda y el botón deshabilitado.

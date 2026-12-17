@@ -279,3 +279,84 @@ describe('useInvoiceReceiver: pagador QR', () => {
     expect(receiver.cuitToSend).toBe(CUIT);
   });
 });
+
+describe('useInvoiceReceiver: auto compartido', () => {
+  const WIFE = '27123456780';
+  const sharedCar = [
+    {
+      id: 'juan',
+      name: 'Juan Pérez',
+      plates: ['AB123CD'],
+      plateLinks: [
+        { plate: 'AB123CD', lastInvoicedAt: '2026-12-01T10:00:00.000Z' },
+      ],
+      cuit: CUIT,
+      deletedAt: null,
+      updatedAt: '2026-12-01T10:00:00.000Z',
+    },
+    {
+      id: 'ana',
+      name: 'Ana Gómez',
+      plates: ['AB123CD'],
+      plateLinks: [
+        { plate: 'AB123CD', lastInvoicedAt: '2026-12-10T10:00:00.000Z' },
+      ],
+      cuit: WIFE,
+      deletedAt: null,
+      updatedAt: '2026-12-01T10:00:00.000Z',
+    },
+  ];
+
+  function options() {
+    return [
+      ...document.querySelectorAll('[aria-label="CUIT sugeridos"] li'),
+    ].map((item) => item.textContent);
+  }
+
+  it('factura por defecto al último CUIT facturado de la patente', async () => {
+    input.plate = 'AB123CD';
+    mock.clients.mockResolvedValue(sharedCar);
+    await render();
+    await act(() => vi.advanceTimersByTimeAsync(0));
+
+    expect(receiver.choice).toBe('cuit');
+    expect(receiver.cuit).toBe(WIFE);
+    expect(receiver.plateClients.map((client) => client.id)).toEqual([
+      'ana',
+      'juan',
+    ]);
+    expect(mock.invoices).not.toHaveBeenCalled();
+  });
+
+  it('muestra primero los CUIT de la patente y debajo los demás', async () => {
+    input.plate = 'AB123CD';
+    mock.clients.mockResolvedValue(sharedCar);
+    mock.list.mockResolvedValue([
+      { cuit: WIFE, razonSocial: 'GOMEZ ANA' },
+      { cuit: MANUAL_CUIT, razonSocial: 'Empresa SA' },
+    ]);
+    await render();
+    await act(() => vi.advanceTimersByTimeAsync(0));
+
+    const cuit = document.querySelector<HTMLInputElement>(
+      '[aria-label="CUIT del cliente"]',
+    )!;
+    await update(() => cuit.focus());
+    expect(options()).toEqual([
+      'Clientes de esta patente',
+      'Ana Gómez27-12345678-0',
+      'Juan Pérez20-42720520-8',
+      'Otros CUIT facturados',
+      'Empresa SA30-71234567-1',
+    ]);
+
+    const husband = [
+      ...document.querySelectorAll<HTMLElement>('[role="option"]'),
+    ].find((item) => item.textContent?.includes('Juan Pérez'))!;
+    await update(() => {
+      husband.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      husband.click();
+    });
+    expect(receiver.cuit).toBe(CUIT);
+  });
+});

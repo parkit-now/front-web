@@ -930,6 +930,60 @@ select.pk-input:disabled,
   }
 }
 
+/* Lista de sugerencias de un input (`SuggestionList`). Mismo aspecto que los
+   desplegables del desktop. */
+.pk-suggestions {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: 0 16px 48px rgba(4, 20, 45, 0.18);
+  overflow-y: auto;
+}
+.pk-suggestion {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: var(--r-md);
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-1);
+  cursor: pointer;
+  transition: background 100ms;
+}
+.pk-suggestion:hover {
+  background: var(--brand-soft);
+}
+.pk-suggestion--highlighted {
+  background: var(--brand-100);
+}
+.pk-suggestion--disabled {
+  cursor: not-allowed;
+  color: var(--text-2);
+}
+.pk-suggestion--disabled:hover {
+  background: transparent;
+}
+/* Título de un grupo de sugerencias; desde el segundo, con división arriba. */
+.pk-suggestion-group {
+  padding: 8px 12px 4px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-2);
+  cursor: default;
+}
+.pk-suggestion-group--divided {
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
 .pk-label {
   font-size: 12px;
   font-weight: 500;
