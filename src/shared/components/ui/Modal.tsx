@@ -55,6 +55,9 @@ export function Modal({
         overlayRef.current?.querySelector('[role="dialog"][aria-modal="true"]')
       )
         return;
+      // Un desplegable de adentro (p. ej. `SuggestionList`) ya usó este
+      // Escape para cerrarse a sí mismo.
+      if (e.key === 'Escape' && e.defaultPrevented) return;
       if (e.key === 'Escape') {
         onClose();
         return;

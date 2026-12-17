@@ -52,13 +52,29 @@ function client(overrides: Partial<Client> = {}): Client {
     tenantId: 'tenant',
     version: 1,
     syncSeq: 1,
+    plateLinks: [],
     ...overrides,
   };
 }
 
-function modal() {
-  return document.querySelector('.client-form')!;
+/** La tarjeta del cliente N (desde 1) del diálogo de la patente. */
+function card(index: number): HTMLElement {
+  return document.querySelectorAll<HTMLElement>('.plate-client-card')[
+    index - 1
+  ];
 }
+
+async function blur(element: HTMLElement) {
+  await act(() => {
+    element.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    return Promise.resolve();
+  });
+  await settle();
+}
+
+const HUSBAND = '20427205208';
+const WIFE = '27123456780';
+const COMPANY = '30712345671';
 
 describe('ClientesPage', () => {
   beforeEach(() => {
@@ -110,12 +126,12 @@ describe('ClientesPage', () => {
     ).toBe('Buscar en: Todos');
     await change(field('Buscar en la tabla'), 'AB123');
     expect(container.querySelectorAll('tbody .dt-plate__number')).toHaveLength(
-      3,
+      2,
     );
     await click('Campo de búsqueda');
     await click('Patente');
     expect(container.querySelectorAll('tbody .dt-plate__number')).toHaveLength(
-      2,
+      1,
     );
     await change(field('Buscar en la tabla'), 'xyz');
     expect(container.querySelector('tbody')?.textContent).toContain(
@@ -165,40 +181,85 @@ describe('ClientesPage', () => {
     expect(rows()).toContain('Carla Gómez');
   });
 
-  it('agrega un cliente con dos patentes', async () => {
-    await mount(<ClientesPage />);
-
-    await click('Agregar cliente');
-    await change(field('Patente 1'), 'ac-456-de');
-    await click('Agregar patente');
-    await change(field('Patente 2'), 'AD789EF');
-    await change(field('Nombre (opcional)'), 'Carla');
-    await click('Guardar');
-
-    expect(clients.createClient).toHaveBeenCalledWith(
-      'tenant',
-      expect.objectContaining({
-        plates: ['AC456DE', 'AD789EF'],
-        name: 'Carla',
-        movePlates: false,
+  it('muestra una fila por patente con todos sus clientes', async () => {
+    clients.listClients.mockResolvedValue([
+      client({
+        id: 'juan',
+        name: 'Juan Pérez',
+        cuit: HUSBAND,
+        plateLinks: [
+          { plate: 'AB123CD', lastInvoicedAt: '2026-10-01T10:00:00.000Z' },
+        ],
       }),
+      client({
+        id: 'ana',
+        name: 'Ana Gómez',
+        cuit: WIFE,
+        plateLinks: [
+          { plate: 'AB123CD', lastInvoicedAt: '2026-10-05T10:00:00.000Z' },
+        ],
+      }),
+    ]);
+    const { container } = await mount(<ClientesPage />);
+
+    const rows = container.querySelectorAll('tbody tr');
+    expect(rows).toHaveLength(1);
+    // Primero la última facturada.
+    expect(rows[0].textContent).toMatch(
+      /Ana Gómez27-12345678-0.*Juan Pérez20-42720520-8/,
     );
   });
 
-  it('valida patentes, CUIT y email antes de guardar', async () => {
+  it('agrega una patente con dos CUIT', async () => {
     await mount(<ClientesPage />);
 
-    await click('Agregar cliente');
+    await click('Agregar patente');
+    await change(field('Patente'), 'ac-456-de');
+    await change(field('CUIT', card(1)), HUSBAND);
+    await change(field('Nombre', card(1)), 'Juan');
+    await click('Agregar CUIT');
+    await change(field('CUIT', card(2)), WIFE);
+    await change(field('Nombre', card(2)), 'Ana');
     await click('Guardar');
-    expect(pageText()).toContain('Ingresá una o más patentes válidas');
+    await settle();
 
-    await change(field('Patente 1'), 'AC456DE');
-    await change(field('CUIT (opcional)'), '20123456789');
+    expect(clients.createClient).toHaveBeenCalledTimes(2);
+    expect(clients.createClient).toHaveBeenCalledWith(
+      'tenant',
+      expect.objectContaining({ plates: ['AC456DE'], cuit: HUSBAND }),
+    );
+    expect(clients.createClient).toHaveBeenCalledWith(
+      'tenant',
+      expect.objectContaining({ plates: ['AC456DE'], cuit: WIFE }),
+    );
+    expect(clients.createClient.mock.calls[0][1]).not.toHaveProperty(
+      'movePlates',
+    );
+  });
+
+  it('valida patente, CUIT, repetidos y email antes de guardar', async () => {
+    await mount(<ClientesPage />);
+
+    await click('Agregar patente');
+    await click('Guardar');
+    expect(pageText()).toContain('Ingresá una patente válida.');
+
+    await change(field('Patente'), 'AC456DE');
+    await click('Guardar');
+    expect(pageText()).toContain('Cada cliente necesita un CUIT o un nombre.');
+
+    await change(field('CUIT', card(1)), '20123456789');
     await click('Guardar');
     expect(pageText()).toContain('Ingresá un CUIT válido.');
 
-    await change(field('CUIT (opcional)'), '');
-    await change(field('Email (opcional)'), 'no-es-mail');
+    await change(field('CUIT', card(1)), HUSBAND);
+    await click('Agregar CUIT');
+    await change(field('CUIT', card(2)), HUSBAND);
+    await click('Guardar');
+    expect(pageText()).toContain('Hay un CUIT repetido.');
+
+    await click('Quitar cliente 2');
+    await change(field('Email', card(1)), 'no-es-mail');
     await click('Guardar');
     expect(pageText()).toContain('Ingresá un email válido.');
     expect(clients.createClient).not.toHaveBeenCalled();
@@ -207,58 +268,78 @@ describe('ClientesPage', () => {
   it('completa la razón social a partir del CUIT', async () => {
     await mount(<ClientesPage />);
 
-    await click('Agregar cliente');
-    const cuit = field('CUIT (opcional)');
+    await click('Agregar patente');
+    const cuit = field('CUIT', card(1));
     await change(cuit, CUIT);
-    await act(() => {
-      cuit.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
-      return Promise.resolve();
-    });
-    await settle();
+    await blur(cuit);
 
     expect(invoices.lookupTaxpayer).toHaveBeenCalledWith('tenant', CUIT);
-    expect(field('Nombre (opcional)').value).toBe('ACME SA');
+    expect(field('Nombre', card(1)).value).toBe('ACME SA');
   });
 
-  it('pregunta antes de mover una patente de otro cliente', async () => {
-    await mount(<ClientesPage />);
-
-    await click('Agregar cliente');
-    await change(field('Patente 1'), 'XYZ999');
-    await click('Guardar');
-    expect(pageText()).toContain('ya pertenecen a otro cliente');
-    await click('Mover y guardar');
-
-    expect(clients.createClient).toHaveBeenCalledWith(
-      'tenant',
-      expect.objectContaining({ plates: ['XYZ999'], movePlates: true }),
-    );
-  });
-
-  it('edita un cliente y quita una patente', async () => {
+  it('reutiliza el cliente de otra patente con el mismo CUIT', async () => {
     clients.listClients.mockResolvedValue([
-      client({ plates: ['AB123CD', 'AA111BB'] }),
+      client(),
+      client({
+        id: 'empresa',
+        name: 'Empresa SA',
+        cuit: COMPANY,
+        plates: ['ZZ999ZZ'],
+        email: 'admin@empresa.test',
+      }),
     ]);
     await mount(<ClientesPage />);
 
-    await click('Editar Ana Pérez');
-    expect(modal()).toBeTruthy();
-    await click('Quitar patente 2');
+    await click('Editar clientes de AB123CD');
+    await click('Agregar CUIT');
+    const cuit = field('CUIT', card(2));
+    await change(cuit, COMPANY);
+    await blur(cuit);
+    expect(field('Email', card(2)).value).toBe('admin@empresa.test');
+    expect(pageText()).toContain(
+      'También es cliente de ZZ999ZZ: sus datos se comparten.',
+    );
     await click('Guardar');
+    await settle();
 
+    expect(invoices.lookupTaxpayer).not.toHaveBeenCalled();
+    expect(clients.createClient).not.toHaveBeenCalled();
     expect(clients.updateClient).toHaveBeenCalledWith(
       'tenant',
-      expect.objectContaining({ id: 'ana' }),
-      expect.objectContaining({ plates: ['AB123CD'] }),
+      expect.objectContaining({ id: 'empresa' }),
+      { plates: ['ZZ999ZZ', 'AB123CD'] },
     );
   });
 
-  it('elimina un cliente y muestra el error si falla', async () => {
+  it('quitar un cliente le saca la patente, o lo borra si era la última', async () => {
+    clients.listClients.mockResolvedValue([
+      client({ id: 'juan', name: 'Juan', plates: ['AB123CD'] }),
+      client({ id: 'ana', name: 'Ana', plates: ['AB123CD', 'AA111BB'] }),
+    ]);
+    await mount(<ClientesPage />);
+
+    await click('Quitar AB123CD de sus clientes');
+    await click('Quitar');
+    await settle();
+
+    expect(clients.deleteClient).toHaveBeenCalledWith(
+      'tenant',
+      expect.objectContaining({ id: 'juan' }),
+    );
+    expect(clients.updateClient).toHaveBeenCalledWith(
+      'tenant',
+      expect.objectContaining({ id: 'ana' }),
+      { plates: ['AA111BB'] },
+    );
+  });
+
+  it('muestra el error si falla al guardar', async () => {
     clients.deleteClient.mockRejectedValue(new ApiError(500, 'boom', null));
     await mount(<ClientesPage />);
 
-    await click('Eliminar XYZ999');
-    await click('Eliminar');
+    await click('Quitar XYZ999 de sus clientes');
+    await click('Quitar');
+    await settle();
 
     expect(clients.deleteClient).toHaveBeenCalledWith(
       'tenant',

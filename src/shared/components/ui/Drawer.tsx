@@ -42,6 +42,9 @@ export function Drawer({
   useEffect(() => {
     if (!open || suspended) return;
     const handleKeyDown = (e: KeyboardEvent) => {
+      // Un desplegable de adentro (p. ej. `SuggestionList`) ya usó este
+      // Escape para cerrarse a sí mismo.
+      if (e.key === 'Escape' && e.defaultPrevented) return;
       if (e.key === 'Escape') {
         onClose();
         return;
