@@ -2,10 +2,9 @@ import { useQuery } from '@tanstack/react-query';
 import { Copy, Mail, MessageCircle } from 'lucide-react';
 import { useToast } from '../../../../lib/notifications/ToastProvider';
 import { listClients, type Client } from '../../services/clients';
+import { clientsForPlate } from './plateClients';
 import './clientes.css';
 
-const normalizePlate = (value: string) =>
-  value.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
 export function clientForInvoice(
   rows: Client[],
   plate: string,
@@ -14,9 +13,8 @@ export function clientForInvoice(
   const active = rows.filter((row) => !row.deletedAt);
   if (receiverCuit)
     return active.find((row) => row.cuit === receiverCuit) ?? null;
-  return (
-    active.find((row) => row.plates.includes(normalizePlate(plate))) ?? null
-  );
+  // Sin CUIT elegido: el cliente por defecto de la patente.
+  return clientsForPlate(active, plate)[0] ?? null;
 }
 export function whatsappUrl(phone: string | null): string | null {
   const normalized = phone?.replace(/[\s()-]/g, '') ?? '';

@@ -950,3 +950,24 @@
   font-size: 12px;
   overflow-wrap: anywhere;
 }
+
+/* Sugerencia de CUIT del receptor: nombre y CUIT. */
+.cuit-suggestion {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}
+.cuit-suggestion__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cuit-suggestion__cuit {
+  flex: none;
+  font-size: 13px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
