@@ -96,6 +96,7 @@ export type EndpointKey =
   | 'invoices.batch'
   | 'invoices.document'
   | 'invoices.lookupTaxpayer'
+  | 'invoices.void'
   | 'entries.setManuallyInvoiced';
 
 export type TranslateContext = {
@@ -373,6 +374,8 @@ const CODE_MESSAGES: Record<string, string> = {
   INVOICE_RECEIVER_NOT_A:
     'Ese CUIT no puede recibir Factura A (no es Responsable Inscripto ni Monotributista). Emitila de nuevo.',
   INVOICE_NOT_ISSUED: 'La factura todavía no se emitió: no tiene PDF.',
+  INVOICE_NOT_VOIDABLE:
+    'Solo se puede anular una factura emitida. Actualizá la página y revisá su estado.',
 
   // Validacion (envoltorio — el detalle por campo se traduce con
   // translateValidationCode).

@@ -100,6 +100,28 @@ export async function issueInvoice(
   });
 }
 
+/**
+ * Anula una factura emitida porque ya se hizo la nota de crédito en ARCA,
+ * fuera de Parkit. No toca ARCA: libera la estadía para la factura nueva.
+ * Solo el dueño.
+ */
+export async function voidInvoice(
+  tenantId: string,
+  invoice: Pick<Invoice, 'id' | 'version'>,
+  input: { reason: string; creditNoteNumber: string },
+): Promise<Invoice> {
+  return apiRequest<Invoice>({
+    method: 'POST',
+    path: `/tenants/${encodeURIComponent(tenantId)}/invoices/${encodeURIComponent(invoice.id)}/void`,
+    body: {
+      reason: input.reason.trim(),
+      creditNoteNumber: input.creditNoteNumber.trim(),
+      expectedVersion: invoice.version,
+    } satisfies components['schemas']['VoidInvoiceDto'],
+    bearer: await bearer(),
+  });
+}
+
 export async function getInvoicePreview(
   tenantId: string,
   entryId: string,

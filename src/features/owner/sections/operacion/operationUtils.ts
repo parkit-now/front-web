@@ -16,6 +16,8 @@ export type EntryHistoryRow = Entry & {
   paymentMethodValues: string[];
   paidTotal: number | null;
   invoice: Invoice | null;
+  /** Facturas anuladas por una nota de crédito, la más reciente primero. */
+  voidedInvoices: Invoice[];
   lprDetection: LprDetectionEvent | null;
   historyImageUrl: string | null;
   invoiceState: InvoiceState;
@@ -101,9 +103,20 @@ export function attachPaymentsToEntries(
   invoices: Invoice[] = [],
   lprEvents: LprDetectionEvent[] = [],
 ): EntryHistoryRow[] {
-  const invoiceByEntryId = new Map(
-    invoices.map((invoice) => [invoice.entryId, invoice]),
-  );
+  // Una sola factura viva por estadía; las anuladas quedan de historial.
+  const invoiceByEntryId = new Map<string, Invoice>();
+  const voidedByEntryId = new Map<string, Invoice[]>();
+  for (const invoice of invoices) {
+    if (invoice.status === 'voided') {
+      const list = voidedByEntryId.get(invoice.entryId) ?? [];
+      list.push(invoice);
+      voidedByEntryId.set(invoice.entryId, list);
+    } else {
+      invoiceByEntryId.set(invoice.entryId, invoice);
+    }
+  }
+  for (const list of voidedByEntryId.values())
+    list.sort((a, b) => (b.voidedAt ?? '').localeCompare(a.voidedAt ?? ''));
   const lprEventByEntryId = new Map<string, LprDetectionEvent>();
   [...lprEvents]
     .filter(
@@ -164,6 +177,7 @@ export function attachPaymentsToEntries(
       paymentMethodValues: paymentLines.map(paymentMethodFilterValue),
       paidTotal,
       invoice,
+      voidedInvoices: voidedByEntryId.get(entry.id) ?? [],
       lprDetection,
       historyImageUrl: entry.entryImageUrl ?? lprDetection?.imageUrl ?? null,
       invoiceState,
