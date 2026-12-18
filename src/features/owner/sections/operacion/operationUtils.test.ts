@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CashSession } from '../../services/cash-sessions';
+import type { Invoice } from '../../services/invoices';
 import type { LprDetectionEvent } from '../../services/lpr-events';
 import type { Entry, PaymentTransaction } from '../../services/operations';
 import {
@@ -73,6 +74,67 @@ describe('operation utils', () => {
     expect(rows[0].paymentLines).toHaveLength(2);
     expect(rows[0].paidTotal).toBe(3000);
     expect(rows[0].paymentMethodValues).toEqual(['pm-cash', 'pm-mp']);
+  });
+
+  it('usa la factura viva de la estadía y deja las anuladas de historial', () => {
+    const invoice = (overrides: Partial<Invoice>) =>
+      ({
+        id: 'invoice-1',
+        tenantId: 'tenant-1',
+        entryId: 'entry-1',
+        status: 'issued',
+        cbteTipo: 11,
+        ptoVta: 3,
+        cbteNro: 123,
+        voidedAt: null,
+        ...overrides,
+      }) as Invoice;
+    // La viva llega en el medio: el orden de la lista no tiene que importar.
+    const rows = attachPaymentsToEntries(
+      [entry({ amountPaid: 14000, leftAt: '2026-09-21T11:00:00.000Z' })],
+      [payment({ amount: 14000 })],
+      [
+        invoice({
+          id: 'old',
+          status: 'voided',
+          cbteNro: 100,
+          voidedAt: '2026-09-22T10:00:00.000Z',
+        }),
+        invoice({ id: 'new', cbteNro: 124 }),
+        invoice({
+          id: 'older',
+          status: 'voided',
+          cbteNro: 90,
+          voidedAt: '2026-09-21T12:00:00.000Z',
+        }),
+      ],
+    );
+
+    expect(rows[0].invoice?.id).toBe('new');
+    expect(rows[0].invoiceState).toBe('issued');
+    expect(rows[0].voidedInvoices.map((item) => item.id)).toEqual([
+      'old',
+      'older',
+    ]);
+  });
+
+  it('con solo anuladas, la estadía queda sin factura', () => {
+    const rows = attachPaymentsToEntries(
+      [entry({ amountPaid: 14000, leftAt: '2026-09-21T11:00:00.000Z' })],
+      [payment({ amount: 14000 })],
+      [
+        {
+          id: 'old',
+          tenantId: 'tenant-1',
+          entryId: 'entry-1',
+          status: 'voided',
+          voidedAt: '2026-09-22T10:00:00.000Z',
+        } as Invoice,
+      ],
+    );
+
+    expect(rows[0].invoice).toBeNull();
+    expect(rows[0].voidedInvoices).toHaveLength(1);
   });
 
   it('associates a visible LPR history image by entry id', () => {

@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InvoiceDetail } from './InvoiceDetail';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { EntryHistoryRow } from './operationUtils';
-import { setEntryExternalInvoice } from '../../services/invoices';
+import { setEntryExternalInvoice, voidInvoice } from '../../services/invoices';
 import { correctEntry } from '../../services/operations';
 vi.mock('../../hooks/useArcaAccount', () => ({
   useArcaAccounts: () => ({
@@ -30,6 +30,7 @@ vi.mock('../../services/invoices', () => ({
   setEntryManualInvoiceNumber: vi.fn(),
   setEntryManuallyInvoiced: vi.fn(),
   setEntryExternalInvoice: vi.fn(),
+  voidInvoice: vi.fn(),
 }));
 vi.mock('../../services/operations', () => ({
   correctEntry: vi.fn(),
@@ -376,4 +377,121 @@ it('oculta el seguimiento a no dueños y en facturas ya emitidas', () => {
   expect(container.querySelector('.operation-invoice-reminder')).toBeNull();
   act(() => renderRow(true, 'issued'));
   expect(container.querySelector('.operation-invoice-reminder')).toBeNull();
+});
+
+describe('anular una factura emitida con nota de crédito', () => {
+  const issuedRow = {
+    id: 'entry-void',
+    version: 2,
+    plate: 'AB123CD',
+    leftAt: '2026-12-10T12:00:00.000Z',
+    paidTotal: 143000,
+    manuallyInvoiced: false,
+    invoiceState: 'issued',
+    invoice: {
+      id: 'invoice-1',
+      entryId: 'entry-void',
+      status: 'issued',
+      cbteTipo: 11,
+      ptoVta: 3,
+      cbteNro: 123,
+      cae: '76123456789012',
+      impTotal: 143000,
+      version: 4,
+    },
+    voidedInvoices: [],
+  } as unknown as EntryHistoryRow;
+
+  function render(row: EntryHistoryRow, canManage: boolean) {
+    act(() =>
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <InvoiceDetail
+            row={row}
+            tenantId="tenant-1"
+            arca="linked"
+            emitter="monotributo"
+            paymentModeAllowed
+            canManage={canManage}
+            onChanged={vi.fn()}
+          />
+        </QueryClientProvider>,
+      ),
+    );
+  }
+  const button = (label: string) =>
+    [...document.querySelectorAll('button')].find(
+      (item) => item.textContent === label,
+    );
+  function type(id: string, value: string) {
+    const input = document.getElementById(id) as HTMLInputElement;
+    act(() => {
+      Reflect.set(HTMLInputElement.prototype, 'value', value, input);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+
+  it('el operador no ve la opción', () => {
+    render(issuedRow, false);
+    expect(button('Anular con nota de crédito')).toBeUndefined();
+  });
+
+  it('el dueño anula recién con la NC, el motivo y el número de la factura tipeado', async () => {
+    vi.mocked(voidInvoice).mockResolvedValue({
+      ...(issuedRow.invoice as object),
+      status: 'voided',
+    } as never);
+    render(issuedRow, true);
+
+    act(() => button('Anular con nota de crédito')!.click());
+    expect(document.body.textContent).toContain(
+      'Esto no anula la factura en ARCA.',
+    );
+    const confirm = () => button('Anular factura')!;
+    expect(confirm().disabled).toBe(true);
+
+    type('void-invoice-credit-note', '0003-00000045');
+    type('void-invoice-reason', 'Se facturó 143.000 en vez de 14.000');
+    expect(confirm().disabled).toBe(true);
+    type('void-invoice-confirm', '0003-00000124');
+    expect(confirm().disabled).toBe(true);
+    type('void-invoice-confirm', '0003-00000123');
+    expect(confirm().disabled).toBe(false);
+
+    await act(async () => {
+      confirm().click();
+      await Promise.resolve();
+    });
+    expect(voidInvoice).toHaveBeenCalledWith('tenant-1', issuedRow.invoice, {
+      reason: 'Se facturó 143.000 en vez de 14.000',
+      creditNoteNumber: '0003-00000045',
+    });
+  });
+
+  it('muestra las anuladas tachadas con su nota de crédito', () => {
+    render(
+      {
+        ...issuedRow,
+        voidedInvoices: [
+          {
+            id: 'old',
+            status: 'voided',
+            cbteTipo: 11,
+            ptoVta: 3,
+            cbteNro: 100,
+            impTotal: 143000,
+            creditNoteNumber: '0003-00000045',
+            voidReason: 'Monto equivocado',
+            voidedAt: '2026-12-11T12:00:00.000Z',
+          },
+        ],
+      } as unknown as EntryHistoryRow,
+      true,
+    );
+    const voided = container.querySelector('.voided-invoices')!;
+    expect(voided.textContent).toContain('Facturas anuladas');
+    expect(voided.textContent).toContain('0003-00000100');
+    expect(voided.textContent).toContain('0003-00000045');
+    expect(voided.textContent).toContain('Monto equivocado');
+  });
 });

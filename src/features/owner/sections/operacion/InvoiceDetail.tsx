@@ -41,6 +41,8 @@ import { printInvoice } from './printInvoice';
 import { isValidArcaCuit, normalizeArcaCuit } from '../integraciones/arca/cuit';
 import { useInvoiceReceiver } from './useInvoiceReceiver';
 import { useInvoiceConfirmation } from './useInvoiceConfirmation';
+import { VoidInvoiceDialog } from './VoidInvoiceDialog';
+import { VoidedInvoices } from './VoidedInvoices';
 import { ClientContact } from '../clientes/ClientContact';
 import {
   InvoiceAccountSelector,
@@ -132,6 +134,7 @@ export function InvoiceDetail({
     (Boolean(normalizedIssuerCuit || externalIssuerName.trim()) &&
       (!normalizedIssuerCuit || isValidArcaCuit(normalizedIssuerCuit)));
   const [removeExternalOpen, setRemoveExternalOpen] = useState(false);
+  const [voidOpen, setVoidOpen] = useState(false);
   const [externalType, setExternalType] = useState<'A' | 'B' | 'C'>(
     (row.manualInvoiceType as 'A' | 'B' | 'C') ?? 'C',
   );
@@ -312,6 +315,16 @@ export function InvoiceDetail({
     }
   }
 
+  async function applyVoided(voided: Invoice) {
+    queryClient.setQueryData<Invoice[]>(
+      ['owner-operations', tenantId, 'invoices'],
+      (invoices) =>
+        invoices?.map((item) => (item.id === voided.id ? voided : item)),
+    );
+    setVoidOpen(false);
+    await onChanged();
+  }
+
   async function removeExternalInvoice() {
     setBusy('manual');
     try {
@@ -348,7 +361,8 @@ export function InvoiceDetail({
         invoices?.map((item) =>
           item.entryId === updated.id &&
           item.status !== 'issued' &&
-          item.status !== 'issuing'
+          item.status !== 'issuing' &&
+          item.status !== 'voided'
             ? {
                 ...item,
                 status: 'not_required',
@@ -598,6 +612,18 @@ export function InvoiceDetail({
             <span className="operation-muted">
               Se abre la impresión: elegí «Guardar como PDF».
             </span>
+            {canManage && invoice ? (
+              // Excepcional: solo si ya se hizo la nota de crédito en ARCA.
+              <Button
+                variant="ghost"
+                size="sm"
+                className="operation-invoice-void"
+                disabled={actionBusy}
+                onClick={() => setVoidOpen(true)}
+              >
+                Anular con nota de crédito
+              </Button>
+            ) : null}
           </>
         ) : null}
         {showIssue && !issueOpen ? (
@@ -831,6 +857,16 @@ export function InvoiceDetail({
           loading={confirmation.busy}
           onClose={confirmation.close}
           onConfirm={() => void issue()}
+        />
+      ) : null}
+      <VoidedInvoices invoices={row.voidedInvoices} />
+      {canManage && invoice && invoiceState === 'issued' ? (
+        <VoidInvoiceDialog
+          open={voidOpen}
+          tenantId={tenantId}
+          invoice={invoice}
+          onClose={() => setVoidOpen(false)}
+          onVoided={applyVoided}
         />
       ) : null}
       <ConfirmDialog
